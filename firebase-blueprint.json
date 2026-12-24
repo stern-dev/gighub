@@ -1,0 +1,249 @@
+{
+  "entities": {
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "User preferences for FX conversion, fees, tax reserve, reminders, and invoice header details.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "usdToKes": { "type": "number" },
+        "fxLastSyncedAt": { "type": "string", "maxLength": 64 },
+        "dailyGoalUsd": { "type": "number" },
+        "weeklyGoalUsd": { "type": "number" },
+        "monthlyGoalUsd": { "type": "number" },
+        "minHourlyRateUsd": { "type": "number" },
+        "deductFees": { "type": "boolean" },
+        "feePercent": { "type": "number" },
+        "feeLabel": { "type": "string", "maxLength": 40 },
+        "taxReservePercent": { "type": "number" },
+        "breakReminderMinutes": { "type": "number" },
+        "idleNudgeMinutes": { "type": "number" },
+        "soundAlerts": { "type": "boolean" },
+        "invoiceSenderName": { "type": "string", "maxLength": 120 },
+        "invoiceSenderEmail": { "type": "string", "maxLength": 160 },
+        "invoicePaymentDetails": { "type": "string", "maxLength": 600 },
+        "nextInvoiceSeq": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "usdToKes",
+        "dailyGoalUsd",
+        "minHourlyRateUsd",
+        "deductFees",
+        "feePercent",
+        "feeLabel",
+        "taxReservePercent",
+        "breakReminderMinutes",
+        "idleNudgeMinutes",
+        "soundAlerts",
+        "updatedAt"
+      ]
+    },
+    "SessionLog": {
+      "title": "SessionLog",
+      "description": "Logged work shift or task session with payout status.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "platform": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "taskType": { "type": "string", "enum": ["AI Training", "Coding", "Data Labeling", "Research"] },
+        "payMode": { "type": "string", "enum": ["hourly", "per-task"] },
+        "rateUsd": { "type": "number" },
+        "taskCount": { "type": "number" },
+        "activeSeconds": { "type": "number" },
+        "idleSeconds": { "type": "number" },
+        "earnedUsd": { "type": "number" },
+        "fxRateAtLog": { "type": "number" },
+        "feePercentAtLog": { "type": "number" },
+        "payoutStatus": { "type": "string", "enum": ["pending", "processing", "paid"] },
+        "paidAt": { "type": "string", "maxLength": 64 },
+        "note": { "type": "string", "maxLength": 400 },
+        "startedAt": { "type": "string", "maxLength": 64 },
+        "endedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "platform",
+        "taskType",
+        "payMode",
+        "rateUsd",
+        "taskCount",
+        "activeSeconds",
+        "idleSeconds",
+        "earnedUsd",
+        "fxRateAtLog",
+        "feePercentAtLog",
+        "payoutStatus",
+        "note",
+        "startedAt",
+        "endedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SnippetItem": {
+      "title": "SnippetItem",
+      "description": "Reusable prompt, rubric, cover letter, or client reply snippet.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "enum": ["Cover Letters", "AI Rubrics", "Code Reviews", "Client Replies", "Task Notes"] },
+        "tags": { "type": "array" },
+        "content": { "type": "string", "minLength": 1, "maxLength": 8000 },
+        "pinned": { "type": "boolean" },
+        "copyCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "category",
+        "tags",
+        "content",
+        "pinned",
+        "copyCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PlatformItem": {
+      "title": "PlatformItem",
+      "description": "Remote work platform or freelance client application tracker item.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "status": { "type": "string", "enum": ["Active", "Assessment Pending", "Waitlisted", "Applied"] },
+        "portalUrl": { "type": "string", "maxLength": 400 },
+        "defaultRateUsd": { "type": "number" },
+        "payoutSchedule": { "type": "string", "maxLength": 160 },
+        "feePercent": { "type": "number" },
+        "holdDays": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "status",
+        "portalUrl",
+        "defaultRateUsd",
+        "payoutSchedule",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SkillItem": {
+      "title": "SkillItem",
+      "description": "Upskilling milestone or certification checklist item.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "track": { "type": "string", "enum": ["AI Evaluation & Prompting", "Full-Stack & Python", "Assessments & Certifications", "Portfolio & Proposals"] },
+        "priority": { "type": "string", "enum": ["High", "Medium", "Low"] },
+        "completed": { "type": "boolean" },
+        "targetDate": { "type": "string", "maxLength": 32 },
+        "resourceUrl": { "type": "string", "maxLength": 400 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "track",
+        "priority",
+        "completed",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ExpenseItem": {
+      "title": "ExpenseItem",
+      "description": "Business expense recorded in KES for true net profit calculation.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "enum": ["Internet", "Power", "Software & AI", "Equipment", "Workspace", "Fees", "Other"] },
+        "amountKes": { "type": "number" },
+        "date": { "type": "string", "maxLength": 32 },
+        "recurring": { "type": "boolean" },
+        "note": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "category",
+        "amountKes",
+        "date",
+        "recurring",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChecklistItem": {
+      "title": "ChecklistItem",
+      "description": "Daily shift checklist task synced across devices.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "done": { "type": "boolean" },
+        "dateKey": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "text",
+        "done",
+        "dateKey",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/settings/main": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "Private per-user preferences, rates, tax reserve, reminder thresholds, and invoice sender details."
+    },
+    "/users/{userId}/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/SessionLog" },
+      "description": "Private per-user logged shift sessions and payout status."
+    },
+    "/users/{userId}/snippets/{snippetId}": {
+      "schema": { "$ref": "#/entities/SnippetItem" },
+      "description": "Private per-user reusable prompt and cover letter snippets."
+    },
+    "/users/{userId}/platforms/{platformId}": {
+      "schema": { "$ref": "#/entities/PlatformItem" },
+      "description": "Private per-user remote platform pipeline tracker."
+    },
+    "/users/{userId}/skills/{skillId}": {
+      "schema": { "$ref": "#/entities/SkillItem" },
+      "description": "Private per-user skill and certification milestones."
+    },
+    "/users/{userId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/ExpenseItem" },
+      "description": "Private per-user KES business expenses."
+    },
+    "/users/{userId}/checklist/{itemId}": {
+      "schema": { "$ref": "#/entities/ChecklistItem" },
+      "description": "Private per-user daily shift checklist items."
+    }
+  }
+}

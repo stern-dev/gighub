@@ -1,0 +1,6 @@
+{
+  "name": "GigHub",
+  "description": "Streamlined dark-mode Freelancer and Remote Work Command Center for tracking shifts, USD-to-KES earnings, snippets, platforms, and upskilling.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,315 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened reusable primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedInVerified() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedInVerified() && request.auth.uid == userId;
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isBoundedNumber(val, minVal, maxVal) {
+      return val is number && val >= minVal && val <= maxVal;
+    }
+
+    // Validation Blueprint: UserSettings
+    function isValidUserSettings(data, userId) {
+      return data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isBoundedNumber(data.usdToKes, 0.01, 10000)
+        && isOptionalString(data, 'fxLastSyncedAt', 64)
+        && isBoundedNumber(data.dailyGoalUsd, 0, 1000000)
+        && (!('weeklyGoalUsd' in data) || isBoundedNumber(data.weeklyGoalUsd, 0, 10000000))
+        && (!('monthlyGoalUsd' in data) || isBoundedNumber(data.monthlyGoalUsd, 0, 10000000))
+        && isBoundedNumber(data.minHourlyRateUsd, 0, 10000)
+        && data.deductFees is bool
+        && isBoundedNumber(data.feePercent, 0, 99)
+        && data.feeLabel is string && data.feeLabel.size() <= 40
+        && isBoundedNumber(data.taxReservePercent, 0, 80)
+        && isBoundedNumber(data.breakReminderMinutes, 0, 480)
+        && isBoundedNumber(data.idleNudgeMinutes, 0, 240)
+        && data.soundAlerts is bool
+        && isOptionalString(data, 'invoiceSenderName', 120)
+        && isOptionalString(data, 'invoiceSenderEmail', 160)
+        && isOptionalString(data, 'invoicePaymentDetails', 600)
+        && (!('nextInvoiceSeq' in data) || isBoundedNumber(data.nextInvoiceSeq, 1, 9999999))
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: SessionLog
+    function isValidSessionLog(data, userId) {
+      return data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.platform is string && data.platform.size() >= 1 && data.platform.size() <= 80
+        && data.taskType is string && data.taskType in ['AI Training', 'Coding', 'Data Labeling', 'Research']
+        && data.payMode is string && data.payMode in ['hourly', 'per-task']
+        && isBoundedNumber(data.rateUsd, 0, 10000)
+        && isBoundedNumber(data.taskCount, 1, 100000)
+        && isBoundedNumber(data.activeSeconds, 0, 604800)
+        && isBoundedNumber(data.idleSeconds, 0, 604800)
+        && isBoundedNumber(data.earnedUsd, 0, 1000000)
+        && isBoundedNumber(data.fxRateAtLog, 0.01, 10000)
+        && isBoundedNumber(data.feePercentAtLog, 0, 99)
+        && data.payoutStatus is string && data.payoutStatus in ['pending', 'processing', 'paid']
+        && isOptionalString(data, 'paidAt', 64)
+        && data.note is string && data.note.size() <= 400
+        && data.startedAt is string && data.startedAt.size() <= 64
+        && data.endedAt is string && data.endedAt.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: SnippetItem
+    function isValidSnippetItem(data, userId) {
+      return data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.category is string && data.category in ['Cover Letters', 'AI Rubrics', 'Code Reviews', 'Client Replies', 'Task Notes']
+        && data.tags is list && data.tags.size() <= 12 && (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 40))
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 8000
+        && data.pinned is bool
+        && isBoundedNumber(data.copyCount, 0, 10000000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: PlatformItem
+    function isValidPlatformItem(data, userId) {
+      return data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.status is string && data.status in ['Active', 'Assessment Pending', 'Waitlisted', 'Applied']
+        && data.portalUrl is string && data.portalUrl.size() <= 400
+        && isBoundedNumber(data.defaultRateUsd, 0, 10000)
+        && data.payoutSchedule is string && data.payoutSchedule.size() <= 160
+        && (!('feePercent' in data) || isBoundedNumber(data.feePercent, 0, 99))
+        && (!('holdDays' in data) || isBoundedNumber(data.holdDays, 0, 365))
+        && data.notes is string && data.notes.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: SkillItem
+    function isValidSkillItem(data, userId) {
+      return data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.track is string && data.track in ['AI Evaluation & Prompting', 'Full-Stack & Python', 'Assessments & Certifications', 'Portfolio & Proposals']
+        && data.priority is string && data.priority in ['High', 'Medium', 'Low']
+        && data.completed is bool
+        && isOptionalString(data, 'targetDate', 32)
+        && isOptionalString(data, 'resourceUrl', 400)
+        && data.notes is string && data.notes.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId}/settings/main {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserSettings(incoming(), userId)
+        && incoming().keys().hasAll(['ownerId', 'usdToKes', 'dailyGoalUsd', 'minHourlyRateUsd', 'deductFees', 'feePercent', 'feeLabel', 'taxReservePercent', 'breakReminderMinutes', 'idleNudgeMinutes', 'soundAlerts', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'usdToKes', 'fxLastSyncedAt', 'dailyGoalUsd', 'weeklyGoalUsd', 'monthlyGoalUsd', 'minHourlyRateUsd', 'deductFees', 'feePercent', 'feeLabel', 'taxReservePercent', 'breakReminderMinutes', 'idleNudgeMinutes', 'soundAlerts', 'invoiceSenderName', 'invoiceSenderEmail', 'invoicePaymentDetails', 'nextInvoiceSeq', 'updatedAt'])
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserSettings(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['usdToKes', 'fxLastSyncedAt', 'dailyGoalUsd', 'weeklyGoalUsd', 'monthlyGoalUsd', 'minHourlyRateUsd', 'deductFees', 'feePercent', 'feeLabel', 'taxReservePercent', 'breakReminderMinutes', 'idleNudgeMinutes', 'soundAlerts', 'invoiceSenderName', 'invoiceSenderEmail', 'invoicePaymentDetails', 'nextInvoiceSeq', 'updatedAt']);
+      allow delete: if isValidId(userId) && isOwner(userId);
+    }
+
+    match /users/{userId}/sessions/{sessionId} {
+      allow get: if isValidId(userId) && isValidId(sessionId) && isOwner(userId);
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(userId) && isValidId(sessionId)
+        && isOwner(userId)
+        && isValidSessionLog(incoming(), userId)
+        && incoming().keys().hasAll(['ownerId', 'platform', 'taskType', 'payMode', 'rateUsd', 'taskCount', 'activeSeconds', 'idleSeconds', 'earnedUsd', 'fxRateAtLog', 'feePercentAtLog', 'payoutStatus', 'note', 'startedAt', 'endedAt', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'platform', 'taskType', 'payMode', 'rateUsd', 'taskCount', 'activeSeconds', 'idleSeconds', 'earnedUsd', 'fxRateAtLog', 'feePercentAtLog', 'payoutStatus', 'paidAt', 'note', 'startedAt', 'endedAt', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isValidId(sessionId)
+        && isOwner(userId)
+        && isValidSessionLog(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['payoutStatus', 'paidAt', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['platform', 'taskType', 'payMode', 'rateUsd', 'taskCount', 'activeSeconds', 'idleSeconds', 'earnedUsd', 'fxRateAtLog', 'feePercentAtLog', 'payoutStatus', 'paidAt', 'note', 'startedAt', 'endedAt', 'updatedAt'])
+        );
+      allow delete: if isValidId(userId) && isValidId(sessionId) && isOwner(userId);
+    }
+
+    match /users/{userId}/snippets/{snippetId} {
+      allow get: if isValidId(userId) && isValidId(snippetId) && isOwner(userId);
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(userId) && isValidId(snippetId)
+        && isOwner(userId)
+        && isValidSnippetItem(incoming(), userId)
+        && incoming().keys().hasAll(['ownerId', 'title', 'category', 'tags', 'content', 'pinned', 'copyCount', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'title', 'category', 'tags', 'content', 'pinned', 'copyCount', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isValidId(snippetId)
+        && isOwner(userId)
+        && isValidSnippetItem(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['copyCount', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['pinned', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'tags', 'content', 'pinned', 'copyCount', 'updatedAt'])
+        );
+      allow delete: if isValidId(userId) && isValidId(snippetId) && isOwner(userId);
+    }
+
+    match /users/{userId}/platforms/{platformId} {
+      allow get: if isValidId(userId) && isValidId(platformId) && isOwner(userId);
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(userId) && isValidId(platformId)
+        && isOwner(userId)
+        && isValidPlatformItem(incoming(), userId)
+        && incoming().keys().hasAll(['ownerId', 'name', 'status', 'portalUrl', 'defaultRateUsd', 'payoutSchedule', 'notes', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'name', 'status', 'portalUrl', 'defaultRateUsd', 'payoutSchedule', 'feePercent', 'holdDays', 'notes', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isValidId(platformId)
+        && isOwner(userId)
+        && isValidPlatformItem(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'status', 'portalUrl', 'defaultRateUsd', 'payoutSchedule', 'feePercent', 'holdDays', 'notes', 'updatedAt'])
+        );
+      allow delete: if isValidId(userId) && isValidId(platformId) && isOwner(userId);
+    }
+
+    match /users/{userId}/skills/{skillId} {
+      allow get: if isValidId(userId) && isValidId(skillId) && isOwner(userId);
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(userId) && isValidId(skillId)
+        && isOwner(userId)
+        && isValidSkillItem(incoming(), userId)
+        && incoming().keys().hasAll(['ownerId', 'title', 'track', 'priority', 'completed', 'notes', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'title', 'track', 'priority', 'completed', 'targetDate', 'resourceUrl', 'notes', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isValidId(skillId)
+        && isOwner(userId)
+        && isValidSkillItem(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'track', 'priority', 'completed', 'targetDate', 'resourceUrl', 'notes', 'updatedAt'])
+        );
+      allow delete: if isValidId(userId) && isValidId(skillId) && isOwner(userId);
+    }
+
+    // Validation Blueprint: ExpenseItem
+    function isValidExpenseItem(data, userId) {
+      return data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.category is string && data.category in ['Internet', 'Power', 'Software & AI', 'Equipment', 'Workspace', 'Fees', 'Other']
+        && isBoundedNumber(data.amountKes, 0, 100000000)
+        && data.date is string && data.date.size() <= 32
+        && data.recurring is bool
+        && data.note is string && data.note.size() <= 400
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId}/expenses/{expenseId} {
+      allow get: if isValidId(userId) && isValidId(expenseId) && isOwner(userId);
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(userId) && isValidId(expenseId)
+        && isOwner(userId)
+        && isValidExpenseItem(incoming(), userId)
+        && incoming().keys().hasAll(['ownerId', 'title', 'category', 'amountKes', 'date', 'recurring', 'note', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'title', 'category', 'amountKes', 'date', 'recurring', 'note', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isValidId(expenseId)
+        && isOwner(userId)
+        && isValidExpenseItem(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'amountKes', 'date', 'recurring', 'note', 'updatedAt']);
+      allow delete: if isValidId(userId) && isValidId(expenseId) && isOwner(userId);
+    }
+
+    // Validation Blueprint: ChecklistItem
+    function isValidChecklistItem(data, userId) {
+      return data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 200
+        && data.done is bool
+        && data.dateKey is string && data.dateKey.size() <= 32
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId}/checklist/{itemId} {
+      allow get: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(userId) && isValidId(itemId)
+        && isOwner(userId)
+        && isValidChecklistItem(incoming(), userId)
+        && incoming().keys().hasAll(['ownerId', 'text', 'done', 'dateKey', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'text', 'done', 'dateKey', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isValidId(itemId)
+        && isOwner(userId)
+        && isValidChecklistItem(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['done', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['text', 'done', 'dateKey', 'updatedAt'])
+        );
+      allow delete: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
+    }
+  }
+}

@@ -1,0 +1,1475 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import {
+  LayoutGrid,
+  ClipboardCopy,
+  Briefcase,
+  CheckSquare,
+  ListOrdered,
+  Database,
+  Search,
+} from 'lucide-react';
+import type {
+  ActiveTimerState,
+  AppSettings,
+  ChecklistItem,
+  ExpenseItem,
+  GigHubState,
+  PayoutStatus,
+  PlatformItem,
+  SessionLog,
+  SkillItem,
+  SnippetItem,
+  ViewId,
+} from './types';
+import {
+  copyToClipboard,
+  createIdleTimer,
+  exportExpensesCsv,
+  exportJsonBackup,
+  exportSessionsCsv,
+  loadState,
+  saveState,
+} from './utils/storage';
+import {
+  computeTodayWeekMonth,
+  extractSnippetPlaceholders,
+  formatClock,
+  formatUsd,
+  getStartOfMonth,
+  makeId,
+} from './utils/format';
+import { fetchLiveUsdToKes } from './utils/fx';
+import { playGentleChime } from './utils/sound';
+import { createSeedState } from './data/seedData';
+import { auth } from './lib/firebase';
+import {
+  mergeCloudAndLocalWorkspace,
+  pullCloudWorkspace,
+  pushFullWorkspace,
+  removeChecklistDoc,
+  removeExpenseDoc,
+  removePlatformDoc,
+  removeSessionDoc,
+  removeSkillDoc,
+  removeSnippetDoc,
+  signInWithGoogle,
+  signOutFromCloud,
+  syncSettingsDoc,
+  upsertChecklistDoc,
+  upsertExpenseDoc,
+  upsertPlatformDoc,
+  upsertSessionDoc,
+  upsertSkillDoc,
+  upsertSnippetDoc,
+} from './services/cloudSync';
+import { EarningsBar } from './components/EarningsBar';
+import { EarningsChart } from './components/EarningsChart';
+import { ShiftTimer } from './components/ShiftTimer';
+import { QuickSnippetsTray, SnippetsView } from './components/SnippetsView';
+import { PlatformsView } from './components/PlatformsView';
+import { SkillsView } from './components/SkillsView';
+import { LogsView, RecentSessions } from './components/LogsView';
+import { SessionEditModal } from './components/SessionEditModal';
+import { InvoiceModal } from './components/InvoiceModal';
+import { DataModal } from './components/DataModal';
+import { DailyChecklistCard } from './components/DailyChecklistCard';
+import { EndOfDayModal } from './components/EndOfDayModal';
+import { SnippetFillModal } from './components/SnippetFillModal';
+import { GlobalSearchModal } from './components/GlobalSearchModal';
+import { OfflineIndicator } from './components/PWAStatus';
+import { ToastStack, type ToastMessage } from './components/Toast';
+
+const DEFAULT_TITLE = 'GigHub — Freelancer & Remote Work Command Center';
+
+const NAV_ITEMS: { id: ViewId; label: string; icon: typeof LayoutGrid }[] = [
+  { id: 'overview', label: 'Overview', icon: LayoutGrid },
+  { id: 'snippets', label: 'Snippets', icon: ClipboardCopy },
+  { id: 'platforms', label: 'Platforms', icon: Briefcase },
+  { id: 'skills', label: 'Skills', icon: CheckSquare },
+  { id: 'logs', label: 'Logs', icon: ListOrdered },
+];
+
+export default function App() {
+  const [state, setState] = useState<GigHubState>(() => loadState());
+  const [view, setView] = useState<ViewId>('overview');
+  const [dataOpen, setDataOpen] = useState(false);
+  const [invoiceOpen, setInvoiceOpen] = useState(false);
+  const [wrapOpen, setWrapOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [focusMode, setFocusMode] = useState(false);
+  const [fillSnippet, setFillSnippet] = useState<SnippetItem | null>(null);
+  const [editingSession, setEditingSession] = useState<SessionLog | null>(null);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [syncingFx, setSyncingFx] = useState(false);
+
+  // Optional Firebase Auth / Cloud Sync state
+  const [user, setUser] = useState<User | null>(null);
+  const [cloudStatus, setCloudStatus] = useState<'idle' | 'syncing' | 'error'>('idle');
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+
+  const snippetSearchRef = useRef<HTMLInputElement | null>(null);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  // Track reminder thresholds so each fires once per snooze/reset
+  const breakFiredRef = useRef(false);
+  const breakSnoozeUntilRef = useRef(0);
+  const idleFiredRef = useRef(false);
+  const idleSnoozeUntilRef = useRef(0);
+
+  // Debounced settings sync ref
+  const settingsSyncTimerRef = useRef<number | null>(null);
+  const skipInitialPullUidRef = useRef<string | null>(null);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const pushToast = useCallback(
+    (
+      text: string,
+      tone: ToastMessage['tone'] = 'success',
+      action?: { label: string; onClick: () => void }
+    ) => {
+      const id = makeId('tst');
+      setToasts((prev) => [
+        ...prev.slice(-2),
+        {
+          id,
+          text,
+          tone,
+          actionLabel: action?.label,
+          onAction: action?.onClick,
+        },
+      ]);
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, action ? 6500 : 2800);
+    },
+    []
+  );
+
+  // Persist to localStorage on every state update (instant offline-first layer)
+  useEffect(() => {
+    saveState(state);
+  }, [state]);
+
+  // Helper to safely run targeted cloud sync without breaking local UX
+  const runCloudTask = useCallback(
+    async (task: (uid: string) => Promise<void>) => {
+      if (!user) return;
+      setCloudStatus('syncing');
+      try {
+        await task(user.uid);
+        setLastSyncedAt(new Date().toISOString());
+        setCloudStatus('idle');
+      } catch {
+        setCloudStatus('error');
+      }
+    },
+    [user]
+  );
+
+  // Pull workspace helper (merges remote & local by ID using updatedAt LWW)
+  const pullFromCloud = useCallback(
+    async (uid: string, quietIfEmpty = false) => {
+      setCloudStatus('syncing');
+      try {
+        const snap = await pullCloudWorkspace(uid);
+        if (snap.hasRemoteData) {
+          setState((prev) => mergeCloudAndLocalWorkspace(prev, snap));
+          setLastSyncedAt(new Date().toISOString());
+          if (!quietIfEmpty) pushToast('Merged latest data from cloud', 'success');
+        } else if (!quietIfEmpty) {
+          pushToast('Cloud workspace is empty yet', 'info', {
+            label: 'Upload Local',
+            onClick: () => {
+              void runCloudTask((targetUid) =>
+                pushFullWorkspace(targetUid, stateRef.current)
+              ).then(() => pushToast('Local workspace uploaded to cloud', 'success'));
+            },
+          });
+        }
+        setCloudStatus('idle');
+      } catch {
+        setCloudStatus('error');
+        pushToast('Cloud sync failed — working locally', 'warning');
+      }
+    },
+    [pushToast, runCloudTask]
+  );
+
+  // Auto-merge fresh cloud changes whenever the device reconnects online
+  useEffect(() => {
+    const onOnline = () => {
+      if (user) void pullFromCloud(user.uid, true);
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [user, pullFromCloud]);
+
+  // Subscribe to Firebase Auth changes
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser);
+      if (nextUser && skipInitialPullUidRef.current !== nextUser.uid) {
+        skipInitialPullUidRef.current = nextUser.uid;
+        void pullFromCloud(nextUser.uid, false);
+      } else if (!nextUser) {
+        skipInitialPullUidRef.current = null;
+        setCloudStatus('idle');
+      }
+    });
+    return unsubscribe;
+  }, [pullFromCloud]);
+
+  // Debounced cloud sync for settings changes when signed in
+  const scheduleSettingsSync = useCallback(
+    (nextSettings: AppSettings) => {
+      if (!user) return;
+      if (settingsSyncTimerRef.current) {
+        window.clearTimeout(settingsSyncTimerRef.current);
+      }
+      settingsSyncTimerRef.current = window.setTimeout(() => {
+        void runCloudTask((uid) => syncSettingsDoc(uid, nextSettings));
+      }, 1200);
+    },
+    [user, runCloudTask]
+  );
+
+  // Live 1-second tick only when timer is running or paused
+  useEffect(() => {
+    if (state.timer.status === 'idle') return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [state.timer.status]);
+
+  // Compute live active & idle seconds accurately from timestamps
+  const activeMs =
+    state.timer.accumulatedActiveMs +
+    (state.timer.status === 'running' && state.timer.activeStartedAtMs
+      ? Math.max(0, nowMs - state.timer.activeStartedAtMs)
+      : 0);
+  const idleMs =
+    state.timer.accumulatedIdleMs +
+    (state.timer.status === 'paused' && state.timer.idleStartedAtMs
+      ? Math.max(0, nowMs - state.timer.idleStartedAtMs)
+      : 0);
+
+  const activeSeconds = Math.floor(activeMs / 1000);
+  const idleSeconds = Math.floor(idleMs / 1000);
+
+  const liveEarnedUsd = useMemo(() => {
+    if (state.timer.payMode === 'hourly') {
+      return (activeSeconds / 3600) * state.timer.rateUsd;
+    }
+    return activeSeconds > 0 ? state.timer.rateUsd * state.timer.taskCount : 0;
+  }, [
+    state.timer.payMode,
+    state.timer.rateUsd,
+    state.timer.taskCount,
+    activeSeconds,
+  ]);
+
+  // Live Browser Tab Title Updater
+  useEffect(() => {
+    if (state.timer.status === 'running') {
+      document.title = `${formatClock(activeSeconds)} · ${formatUsd(liveEarnedUsd)} — GigHub`;
+    } else if (state.timer.status === 'paused') {
+      document.title = `Paused · ${formatClock(activeSeconds)} — GigHub`;
+    } else {
+      document.title = DEFAULT_TITLE;
+    }
+    return () => {
+      document.title = DEFAULT_TITLE;
+    };
+  }, [state.timer.status, activeSeconds, liveEarnedUsd]);
+
+  // Configurable Break & Idle Nudges (uses existing 1s tick)
+  useEffect(() => {
+    const breakMins = state.settings.breakReminderMinutes;
+    if (
+      state.timer.status === 'running' &&
+      breakMins > 0 &&
+      activeSeconds >= breakMins * 60 &&
+      !breakFiredRef.current &&
+      nowMs >= breakSnoozeUntilRef.current
+    ) {
+      breakFiredRef.current = true;
+      if (state.settings.soundAlerts) playGentleChime();
+      pushToast(`Time for a quick break (${breakMins}m active)`, 'info', {
+        label: 'Snooze 10m',
+        onClick: () => {
+          breakSnoozeUntilRef.current = Date.now() + 10 * 60_000;
+          breakFiredRef.current = false;
+        },
+      });
+    }
+
+    const idleMins = state.settings.idleNudgeMinutes;
+    const currentPausedMs =
+      state.timer.status === 'paused' && state.timer.idleStartedAtMs
+        ? Math.max(0, nowMs - state.timer.idleStartedAtMs)
+        : 0;
+    if (
+      state.timer.status === 'paused' &&
+      idleMins > 0 &&
+      currentPausedMs >= idleMins * 60_000 &&
+      !idleFiredRef.current &&
+      nowMs >= idleSnoozeUntilRef.current
+    ) {
+      idleFiredRef.current = true;
+      if (state.settings.soundAlerts) playGentleChime();
+      pushToast(`Timer paused for ${idleMins}m — resume or log shift?`, 'warning', {
+        label: 'Snooze 10m',
+        onClick: () => {
+          idleSnoozeUntilRef.current = Date.now() + 10 * 60_000;
+          idleFiredRef.current = false;
+        },
+      });
+    }
+
+    if (state.timer.status === 'running') {
+      idleFiredRef.current = false;
+    } else if (state.timer.status === 'idle') {
+      breakFiredRef.current = false;
+      idleFiredRef.current = false;
+      breakSnoozeUntilRef.current = 0;
+      idleSnoozeUntilRef.current = 0;
+    }
+  }, [
+    nowMs,
+    activeSeconds,
+    state.timer.status,
+    state.timer.idleStartedAtMs,
+    state.settings.breakReminderMinutes,
+    state.settings.idleNudgeMinutes,
+    state.settings.soundAlerts,
+    pushToast,
+  ]);
+
+  const updateSettings = useCallback(
+    (patch: Partial<AppSettings>) => {
+      setState((prev) => {
+        const nextSettings = { ...prev.settings, ...patch };
+        scheduleSettingsSync(nextSettings);
+        return { ...prev, settings: nextSettings };
+      });
+    },
+    [scheduleSettingsSync]
+  );
+
+  const handleSyncFx = useCallback(async () => {
+    setSyncingFx(true);
+    try {
+      const { rate, syncedAt } = await fetchLiveUsdToKes();
+      updateSettings({ usdToKes: rate, fxLastSyncedAt: syncedAt });
+      pushToast(`Live rate updated: 1 USD = ${rate.toFixed(2)} KES`, 'success');
+    } catch {
+      pushToast('Could not fetch live FX rate — edit manually', 'warning');
+    } finally {
+      setSyncingFx(false);
+    }
+  }, [updateSettings, pushToast]);
+
+  const updateTimer = useCallback((patch: Partial<ActiveTimerState>) => {
+    setState((prev) => {
+      const nextTimer = { ...prev.timer, ...patch };
+      const nextRates = { ...prev.settings.lastRatesByPlatform };
+      if (typeof patch.rateUsd === 'number') {
+        nextRates[nextTimer.platform] = patch.rateUsd;
+      }
+      return {
+        ...prev,
+        timer: nextTimer,
+        settings: { ...prev.settings, lastRatesByPlatform: nextRates },
+      };
+    });
+  }, []);
+
+  const handlePlatformChange = useCallback((platform: string) => {
+    setState((prev) => {
+      const matched = prev.platforms.find((p) => p.name === platform);
+      const remembered =
+        prev.settings.lastRatesByPlatform[platform] ?? matched?.defaultRateUsd;
+      return {
+        ...prev,
+        timer: {
+          ...prev.timer,
+          platform,
+          rateUsd:
+            typeof remembered === 'number' ? remembered : prev.timer.rateUsd,
+        },
+      };
+    });
+  }, []);
+
+  const handleStartOrResume = useCallback(() => {
+    const now = Date.now();
+    setNowMs(now);
+    setState((prev) => {
+      const t = prev.timer;
+      if (t.status === 'running') return prev;
+      const addedIdle =
+        t.status === 'paused' && t.idleStartedAtMs
+          ? Math.max(0, now - t.idleStartedAtMs)
+          : 0;
+      return {
+        ...prev,
+        timer: {
+          ...t,
+          status: 'running',
+          sessionStartedAt: t.sessionStartedAt ?? new Date(now).toISOString(),
+          activeStartedAtMs: now,
+          accumulatedIdleMs: t.accumulatedIdleMs + addedIdle,
+          idleStartedAtMs: null,
+        },
+      };
+    });
+  }, []);
+
+  const handlePauseIdle = useCallback(() => {
+    const now = Date.now();
+    setNowMs(now);
+    setState((prev) => {
+      const t = prev.timer;
+      if (t.status !== 'running') return prev;
+      const addedActive = t.activeStartedAtMs
+        ? Math.max(0, now - t.activeStartedAtMs)
+        : 0;
+      return {
+        ...prev,
+        timer: {
+          ...t,
+          status: 'paused',
+          accumulatedActiveMs: t.accumulatedActiveMs + addedActive,
+          activeStartedAtMs: null,
+          idleStartedAtMs: now,
+        },
+      };
+    });
+  }, []);
+
+  const handleResetTimer = useCallback(() => {
+    setState((prev) => ({
+      ...prev,
+      timer: createIdleTimer(prev.timer.platform, prev.timer.rateUsd),
+    }));
+    pushToast('Timer reset', 'info');
+  }, [pushToast]);
+
+  const handleLogSession = useCallback(() => {
+    const now = Date.now();
+    const t = state.timer;
+    const totalActiveMs =
+      t.accumulatedActiveMs +
+      (t.status === 'running' && t.activeStartedAtMs
+        ? Math.max(0, now - t.activeStartedAtMs)
+        : 0);
+    const totalIdleMs =
+      t.accumulatedIdleMs +
+      (t.status === 'paused' && t.idleStartedAtMs
+        ? Math.max(0, now - t.idleStartedAtMs)
+        : 0);
+    const secs = Math.floor(totalActiveMs / 1000);
+    const idleSecs = Math.floor(totalIdleMs / 1000);
+    if (secs <= 0 && idleSecs <= 0) return;
+
+    const earned =
+      t.payMode === 'hourly'
+        ? (secs / 3600) * t.rateUsd
+        : t.rateUsd * t.taskCount;
+    const roundedEarned = Math.round(earned * 100) / 100;
+    const platformLabel =
+      t.platform === 'Custom'
+        ? t.customPlatform.trim() || 'Custom'
+        : t.platform;
+
+    const matchedPlatform = state.platforms.find(
+      (p) => p.name.toLowerCase() === platformLabel.toLowerCase()
+    );
+    const feeAtLog =
+      matchedPlatform && typeof matchedPlatform.feePercent === 'number'
+        ? matchedPlatform.feePercent
+        : state.settings.feePercent;
+    const nowIso = new Date(now).toISOString();
+
+    const entry: SessionLog = {
+      id: makeId('ses'),
+      platform: platformLabel,
+      taskType: t.taskType,
+      payMode: t.payMode,
+      rateUsd: t.rateUsd,
+      taskCount: t.taskCount,
+      activeSeconds: secs,
+      idleSeconds: idleSecs,
+      earnedUsd: roundedEarned,
+      fxRateAtLog: state.settings.usdToKes,
+      feePercentAtLog: feeAtLog,
+      payoutStatus: 'pending',
+      note: t.note.trim(),
+      startedAt:
+        t.sessionStartedAt ?? new Date(now - totalActiveMs).toISOString(),
+      endedAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    setState((prev) => ({
+      ...prev,
+      sessions: [entry, ...prev.sessions],
+      timer: createIdleTimer(t.platform, t.rateUsd),
+    }));
+    void runCloudTask((uid) => upsertSessionDoc(uid, entry, true));
+
+    pushToast(
+      `Logged ${formatUsd(roundedEarned)} for ${platformLabel}`,
+      'success',
+      {
+        label: 'Undo',
+        onClick: () => {
+          setState((curr) => ({
+            ...curr,
+            sessions: curr.sessions.filter((s) => s.id !== entry.id),
+          }));
+          void runCloudTask((uid) => removeSessionDoc(uid, entry.id));
+        },
+      }
+    );
+  }, [
+    state.timer,
+    state.platforms,
+    state.settings.usdToKes,
+    state.settings.feePercent,
+    pushToast,
+    runCloudTask,
+  ]);
+
+  const handleSaveEditedSession = useCallback(
+    (updated: SessionLog) => {
+      const stamped: SessionLog = { ...updated, updatedAt: new Date().toISOString() };
+      setState((prev) => ({
+        ...prev,
+        sessions: prev.sessions.map((s) => (s.id === stamped.id ? stamped : s)),
+      }));
+      void runCloudTask((uid) => upsertSessionDoc(uid, stamped, false));
+      pushToast(`Updated ${stamped.platform} session`, 'success');
+    },
+    [pushToast, runCloudTask]
+  );
+
+  const handleUpdatePayoutStatus = useCallback(
+    (id: string, status: PayoutStatus) => {
+      const target = stateRef.current.sessions.find((s) => s.id === id);
+      if (!target) return;
+      const nowIso = new Date().toISOString();
+      const updated: SessionLog = {
+        ...target,
+        payoutStatus: status,
+        paidAt: status === 'paid' ? nowIso : undefined,
+        updatedAt: nowIso,
+      };
+      setState((prev) => ({
+        ...prev,
+        sessions: prev.sessions.map((s) => (s.id === id ? updated : s)),
+      }));
+      void runCloudTask((uid) => upsertSessionDoc(uid, updated, false));
+    },
+    [runCloudTask]
+  );
+
+  const handleMarkPlatformPaid = useCallback(
+    (platform: string) => {
+      const nowIso = new Date().toISOString();
+      const changed: SessionLog[] = [];
+      setState((prev) => ({
+        ...prev,
+        sessions: prev.sessions.map((s) => {
+          if (s.platform === platform && s.payoutStatus !== 'paid') {
+            const u: SessionLog = { ...s, payoutStatus: 'paid', paidAt: nowIso, updatedAt: nowIso };
+            changed.push(u);
+            return u;
+          }
+          return s;
+        }),
+      }));
+      if (changed.length > 0) {
+        void runCloudTask(async (uid) => {
+          await Promise.all(changed.map((u) => upsertSessionDoc(uid, u, false)));
+        });
+        pushToast(`Marked ${changed.length} ${platform} session(s) as Paid`, 'success');
+      }
+    },
+    [pushToast, runCloudTask]
+  );
+
+  const handleDeleteSession = useCallback(
+    (id: string) => {
+      const removed = state.sessions.find((s) => s.id === id);
+      if (!removed) return;
+      setState((prev) => ({
+        ...prev,
+        sessions: prev.sessions.filter((s) => s.id !== id),
+      }));
+      void runCloudTask((uid) => removeSessionDoc(uid, id));
+      pushToast(`Removed ${removed.platform} session`, 'info', {
+        label: 'Undo',
+        onClick: () => {
+          setState((curr) => ({
+            ...curr,
+            sessions: [removed, ...curr.sessions],
+          }));
+          void runCloudTask((uid) => upsertSessionDoc(uid, removed, true));
+        },
+      });
+    },
+    [state.sessions, pushToast, runCloudTask]
+  );
+
+  const handleAddManualSession = useCallback(
+    (entry: SessionLog) => {
+      setState((prev) => ({
+        ...prev,
+        sessions: [entry, ...prev.sessions],
+      }));
+      void runCloudTask((uid) => upsertSessionDoc(uid, entry, true));
+      pushToast(`Logged ${formatUsd(entry.earnedUsd)} for ${entry.platform}`, 'success');
+    },
+    [pushToast, runCloudTask]
+  );
+
+  const executeSnippetCopy = useCallback(
+    async (snippet: SnippetItem, textToCopy: string) => {
+      const ok = await copyToClipboard(textToCopy);
+      if (ok) {
+        const updated = {
+          ...snippet,
+          copyCount: snippet.copyCount + 1,
+          updatedAt: new Date().toISOString(),
+        };
+        setState((prev) => ({
+          ...prev,
+          snippets: prev.snippets.map((s) =>
+            s.id === snippet.id ? updated : s
+          ),
+        }));
+        void runCloudTask((uid) => upsertSnippetDoc(uid, updated, false));
+        pushToast(`Copied "${snippet.title}"`, 'success');
+      } else {
+        pushToast('Clipboard access blocked — select text manually', 'warning');
+      }
+    },
+    [pushToast, runCloudTask]
+  );
+
+  const handleCopySnippet = useCallback(
+    (snippet: SnippetItem) => {
+      if (extractSnippetPlaceholders(snippet.content).length > 0) {
+        setFillSnippet(snippet);
+        return;
+      }
+      void executeSnippetCopy(snippet, snippet.content);
+    },
+    [executeSnippetCopy]
+  );
+
+  const handleAddSnippet = useCallback(
+    (item: SnippetItem) => {
+      setState((prev) => ({ ...prev, snippets: [item, ...prev.snippets] }));
+      void runCloudTask((uid) => upsertSnippetDoc(uid, item, true));
+      pushToast('Snippet saved', 'success');
+    },
+    [pushToast, runCloudTask]
+  );
+
+  const handleUpdateSnippet = useCallback(
+    (item: SnippetItem) => {
+      setState((prev) => ({
+        ...prev,
+        snippets: prev.snippets.map((s) => (s.id === item.id ? item : s)),
+      }));
+      void runCloudTask((uid) => upsertSnippetDoc(uid, item, false));
+    },
+    [runCloudTask]
+  );
+
+  const handleDeleteSnippet = useCallback(
+    (id: string) => {
+      const removed = state.snippets.find((s) => s.id === id);
+      if (!removed) return;
+      setState((prev) => ({
+        ...prev,
+        snippets: prev.snippets.filter((s) => s.id !== id),
+      }));
+      void runCloudTask((uid) => removeSnippetDoc(uid, id));
+      pushToast(`Deleted "${removed.title}"`, 'info', {
+        label: 'Undo',
+        onClick: () => {
+          setState((curr) => ({ ...curr, snippets: [removed, ...curr.snippets] }));
+          void runCloudTask((uid) => upsertSnippetDoc(uid, removed, true));
+        },
+      });
+    },
+    [state.snippets, pushToast, runCloudTask]
+  );
+
+  const handleAddPlatform = useCallback(
+    (item: PlatformItem) => {
+      setState((prev) => ({ ...prev, platforms: [item, ...prev.platforms] }));
+      void runCloudTask((uid) => upsertPlatformDoc(uid, item, true));
+      pushToast(`Added ${item.name}`, 'success');
+    },
+    [pushToast, runCloudTask]
+  );
+
+  const handleUpdatePlatform = useCallback(
+    (item: PlatformItem) => {
+      setState((prev) => ({
+        ...prev,
+        platforms: prev.platforms.map((p) => (p.id === item.id ? item : p)),
+      }));
+      void runCloudTask((uid) => upsertPlatformDoc(uid, item, false));
+    },
+    [runCloudTask]
+  );
+
+  const handleDeletePlatform = useCallback(
+    (id: string) => {
+      const removed = state.platforms.find((p) => p.id === id);
+      if (!removed) return;
+      setState((prev) => ({
+        ...prev,
+        platforms: prev.platforms.filter((p) => p.id !== id),
+      }));
+      void runCloudTask((uid) => removePlatformDoc(uid, id));
+      pushToast(`Removed ${removed.name}`, 'info', {
+        label: 'Undo',
+        onClick: () => {
+          setState((curr) => ({
+            ...curr,
+            platforms: [removed, ...curr.platforms],
+          }));
+          void runCloudTask((uid) => upsertPlatformDoc(uid, removed, true));
+        },
+      });
+    },
+    [state.platforms, pushToast, runCloudTask]
+  );
+
+  const handleStartShiftFromPlatform = useCallback(
+    (platformName: string, defaultRateUsd: number) => {
+      const now = Date.now();
+      setNowMs(now);
+      setState((prev) => {
+        const isIdle = prev.timer.status === 'idle';
+        return {
+          ...prev,
+          timer: {
+            ...prev.timer,
+            platform: platformName,
+            rateUsd: defaultRateUsd,
+            ...(isIdle
+              ? {
+                  status: 'running' as const,
+                  sessionStartedAt: new Date(now).toISOString(),
+                  activeStartedAtMs: now,
+                  idleStartedAtMs: null,
+                }
+              : {}),
+          },
+        };
+      });
+      setView('overview');
+      pushToast(`Loaded ${platformName} ($${defaultRateUsd}/hr)`, 'success');
+    },
+    [pushToast]
+  );
+
+  const handleToggleSkill = useCallback(
+    (id: string) => {
+      const target = stateRef.current.skills.find((s) => s.id === id);
+      if (!target) return;
+      const updated = {
+        ...target,
+        completed: !target.completed,
+        updatedAt: new Date().toISOString(),
+      };
+      setState((prev) => ({
+        ...prev,
+        skills: prev.skills.map((s) => (s.id === id ? updated : s)),
+      }));
+      void runCloudTask((uid) => upsertSkillDoc(uid, updated, false));
+    },
+    [runCloudTask]
+  );
+
+  const handleAddSkill = useCallback(
+    (item: SkillItem) => {
+      const stamped = { ...item, updatedAt: new Date().toISOString() };
+      setState((prev) => ({ ...prev, skills: [stamped, ...prev.skills] }));
+      void runCloudTask((uid) => upsertSkillDoc(uid, stamped, true));
+      pushToast('Milestone added', 'success');
+    },
+    [pushToast, runCloudTask]
+  );
+
+  const handleDeleteSkill = useCallback(
+    (id: string) => {
+      const removed = state.skills.find((s) => s.id === id);
+      if (!removed) return;
+      setState((prev) => ({
+        ...prev,
+        skills: prev.skills.filter((s) => s.id !== id),
+      }));
+      void runCloudTask((uid) => removeSkillDoc(uid, id));
+      pushToast('Milestone removed', 'info', {
+        label: 'Undo',
+        onClick: () => {
+          setState((curr) => ({ ...curr, skills: [removed, ...curr.skills] }));
+          void runCloudTask((uid) => upsertSkillDoc(uid, removed, true));
+        },
+      });
+    },
+    [state.skills, pushToast, runCloudTask]
+  );
+
+  const handleAddExpense = useCallback(
+    (item: ExpenseItem) => {
+      setState((prev) => ({ ...prev, expenses: [item, ...prev.expenses] }));
+      void runCloudTask((uid) => upsertExpenseDoc(uid, item, true));
+      pushToast(`Logged expense: ${item.title}`, 'success');
+    },
+    [pushToast, runCloudTask]
+  );
+
+  const handleUpdateExpense = useCallback(
+    (item: ExpenseItem) => {
+      setState((prev) => ({
+        ...prev,
+        expenses: prev.expenses.map((ex) => (ex.id === item.id ? item : ex)),
+      }));
+      void runCloudTask((uid) => upsertExpenseDoc(uid, item, false));
+      pushToast(`Updated ${item.title}`, 'success');
+    },
+    [pushToast, runCloudTask]
+  );
+
+  const handleDeleteExpense = useCallback(
+    (id: string) => {
+      const removed = state.expenses.find((x) => x.id === id);
+      if (!removed) return;
+      setState((prev) => ({
+        ...prev,
+        expenses: prev.expenses.filter((x) => x.id !== id),
+      }));
+      void runCloudTask((uid) => removeExpenseDoc(uid, id));
+      pushToast(`Removed ${removed.title}`, 'info', {
+        label: 'Undo',
+        onClick: () => {
+          setState((curr) => ({ ...curr, expenses: [removed, ...curr.expenses] }));
+          void runCloudTask((uid) => upsertExpenseDoc(uid, removed, true));
+        },
+      });
+    },
+    [state.expenses, pushToast, runCloudTask]
+  );
+
+  const handleAddChecklist = useCallback(
+    (item: ChecklistItem) => {
+      setState((prev) => ({ ...prev, checklist: [...prev.checklist, item] }));
+      void runCloudTask((uid) => upsertChecklistDoc(uid, item, true));
+    },
+    [runCloudTask]
+  );
+
+  const handleToggleChecklist = useCallback(
+    (id: string) => {
+      const target = stateRef.current.checklist.find((c) => c.id === id);
+      if (!target) return;
+      const updated = { ...target, done: !target.done, updatedAt: new Date().toISOString() };
+      setState((prev) => ({
+        ...prev,
+        checklist: prev.checklist.map((c) => (c.id === id ? updated : c)),
+      }));
+      void runCloudTask((uid) => upsertChecklistDoc(uid, updated, false));
+    },
+    [runCloudTask]
+  );
+
+  const handleDeleteChecklist = useCallback(
+    (id: string) => {
+      setState((prev) => ({
+        ...prev,
+        checklist: prev.checklist.filter((c) => c.id !== id),
+      }));
+      void runCloudTask((uid) => removeChecklistDoc(uid, id));
+    },
+    [runCloudTask]
+  );
+
+  const handleSignIn = useCallback(async () => {
+    try {
+      await signInWithGoogle();
+      pushToast('Signed in with Google', 'success');
+    } catch {
+      pushToast('Google sign-in cancelled or blocked', 'warning');
+    }
+  }, [pushToast]);
+
+  const handleSignOut = useCallback(async () => {
+    try {
+      await signOutFromCloud();
+      pushToast('Signed out — local data kept safely', 'info');
+    } catch {
+      pushToast('Sign out failed', 'warning');
+    }
+  }, [pushToast]);
+
+  const handleExportJson = useCallback(() => {
+    const file = exportJsonBackup(state);
+    pushToast(`Saved ${file}`, 'success');
+  }, [state, pushToast]);
+
+  const handleExportCsv = useCallback(() => {
+    const file = exportSessionsCsv(state.sessions);
+    pushToast(`Exported ${file}`, 'success');
+  }, [state.sessions, pushToast]);
+
+  const handleExportExpensesCsv = useCallback(() => {
+    const file = exportExpensesCsv(state.expenses);
+    pushToast(`Exported ${file}`, 'success');
+  }, [state.expenses, pushToast]);
+
+  // Global keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      const typing =
+        tag === 'input' ||
+        tag === 'textarea' ||
+        tag === 'select' ||
+        target?.isContentEditable;
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (fillSnippet) setFillSnippet(null);
+        else if (searchOpen) setSearchOpen(false);
+        else if (wrapOpen) setWrapOpen(false);
+        else if (editingSession) setEditingSession(null);
+        else if (invoiceOpen) setInvoiceOpen(false);
+        else if (dataOpen) setDataOpen(false);
+        else if (focusMode) setFocusMode(false);
+        return;
+      }
+
+      if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.key === ' ') {
+        e.preventDefault();
+        if (state.timer.status === 'running') {
+          handlePauseIdle();
+        } else {
+          handleStartOrResume();
+        }
+      } else if (e.key.toLowerCase() === 'l') {
+        if (activeSeconds > 0 || idleSeconds > 0) {
+          e.preventDefault();
+          handleLogSession();
+        }
+      } else if (e.key === '1') {
+        setView('overview');
+      } else if (e.key === '2') {
+        setView('snippets');
+      } else if (e.key === '3') {
+        setView('platforms');
+      } else if (e.key === '4') {
+        setView('skills');
+      } else if (e.key === '5') {
+        setView('logs');
+      } else if (e.key === '/') {
+        e.preventDefault();
+        setView('snippets');
+        window.setTimeout(() => snippetSearchRef.current?.focus(), 30);
+      } else if (e.key === '?') {
+        e.preventDefault();
+        setDataOpen((v) => !v);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    dataOpen,
+    invoiceOpen,
+    wrapOpen,
+    searchOpen,
+    fillSnippet,
+    focusMode,
+    editingSession,
+    state.timer.status,
+    activeSeconds,
+    idleSeconds,
+    handlePauseIdle,
+    handleStartOrResume,
+    handleLogSession,
+  ]);
+
+  const metrics = useMemo(
+    () => computeTodayWeekMonth(state.sessions),
+    [state.sessions]
+  );
+
+  const monthExpensesKes = useMemo(() => {
+    const start = getStartOfMonth();
+    return state.expenses.reduce((sum, ex) => {
+      const d = new Date(`${ex.date}T12:00:00`);
+      return !Number.isNaN(d.getTime()) && d >= start ? sum + ex.amountKes : sum;
+    }, 0);
+  }, [state.expenses]);
+
+  const { pendingUsd, paidUsd } = useMemo(() => {
+    let pending = 0;
+    let paid = 0;
+    for (const s of state.sessions) {
+      if (s.payoutStatus === 'paid') paid += s.earnedUsd;
+      else pending += s.earnedUsd;
+    }
+    return { pendingUsd: pending, paidUsd: paid };
+  }, [state.sessions]);
+
+  const platformChoices = useMemo(
+    () => state.platforms.map((p) => p.name),
+    [state.platforms]
+  );
+
+  const activePlatforms = useMemo(
+    () => state.platforms.filter((p) => p.status === 'Active').map((p) => p.name),
+    [state.platforms]
+  );
+
+  const skillsDone = state.skills.filter((s) => s.completed).length;
+  const skillsTotal = state.skills.length;
+  const skillsPct =
+    skillsTotal > 0 ? Math.round((skillsDone / skillsTotal) * 100) : 0;
+
+  return (
+    <div className="relative min-h-screen bg-[#07090C] text-[#F8FAFC] flex flex-col overflow-x-hidden">
+      {/* Subtle fixed ambient glow layer (Kenyan forest green & muted crimson pools) */}
+      <div
+        aria-hidden="true"
+        className="print:hidden pointer-events-none fixed inset-0 z-0 overflow-hidden"
+      >
+        <div className="ambient-orb-green absolute -top-44 -left-32 h-[540px] w-[540px] rounded-full bg-[radial-gradient(circle,rgba(0,168,89,0.16),transparent_68%)] blur-3xl" />
+        <div className="ambient-orb-crimson absolute -bottom-48 -right-28 h-[520px] w-[520px] rounded-full bg-[radial-gradient(circle,rgba(200,30,50,0.12),transparent_68%)] blur-3xl" />
+        <div className="absolute top-1/3 left-1/2 -translate-x-1/2 h-[420px] w-[760px] rounded-full bg-[radial-gradient(ellipse,rgba(248,250,252,0.03),transparent_70%)] blur-3xl" />
+      </div>
+
+      {/* Whisper-thin 2px Kenyan tri-color hairline along the top edge */}
+      <div className="print:hidden kenya-hairline fixed inset-x-0 top-0 z-40 h-[2px]" aria-hidden="true" />
+
+      {/* Top Bar Contract: 1-row, 3 zones (hidden in compact focus mode) */}
+      {!focusMode && (
+        <header className="print:hidden sticky top-0 z-30 h-14 border-b border-white/[0.08] bg-[#07090C]/70 backdrop-blur-xl">
+          <div className="mx-auto flex h-full max-w-[1360px] items-center justify-between gap-6 px-4 sm:px-6">
+            {/* Zone 1: Brand wordmark */}
+            <button
+              type="button"
+              onClick={() => setView('overview')}
+              className="font-display text-lg font-bold tracking-tight text-[#F8FAFC] whitespace-nowrap shrink-0"
+            >
+              GigHub
+            </button>
+
+            {/* Zone 2: Primary nav links (single-line) */}
+            <nav
+              aria-label="Primary navigation"
+              className="hidden md:flex items-center gap-6"
+            >
+              {NAV_ITEMS.map((item) => {
+                const active = view === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setView(item.id)}
+                    className={`relative py-4 text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
+                      active
+                        ? 'text-[#F8FAFC]'
+                        : 'text-[#94A3B8] hover:text-[#F8FAFC]'
+                    }`}
+                  >
+                    {item.label}
+                    {active && (
+                      <span
+                        className="absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-gradient-to-r from-[#00A859] to-[#34D399]"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+
+            {/* Zone 3: 1 Primary action */}
+            <button
+              type="button"
+              onClick={() => setDataOpen(true)}
+              className="btn-press inline-flex h-9 items-center gap-2 rounded-lg border border-white/[0.12] bg-white/[0.05] px-3.5 text-xs font-medium text-[#F8FAFC] hover:bg-white/[0.1] whitespace-nowrap shrink-0"
+            >
+              <Database className="h-3.5 w-3.5 text-[#34D399]" aria-hidden="true" />
+              <span>{user ? 'Sync & Data' : 'Data & Backup'}</span>
+            </button>
+          </div>
+        </header>
+      )}
+
+      <div className="print:hidden relative z-20">
+        <OfflineIndicator />
+      </div>
+
+      {/* Main Content */}
+      <main
+        key={focusMode ? 'focus' : view}
+        className={`relative z-10 view-enter mx-auto w-full flex-1 px-4 py-5 sm:px-6 sm:py-6 ${
+          focusMode ? 'max-w-2xl pb-8' : 'max-w-[1360px] pb-24 md:pb-10'
+        } ${invoiceOpen ? 'print:hidden' : ''}`}
+      >
+        {focusMode ? (
+          <div className="flex flex-col gap-4">
+            <ShiftTimer
+              timer={state.timer}
+              activeSeconds={activeSeconds}
+              idleSeconds={idleSeconds}
+              liveEarnedUsd={liveEarnedUsd}
+              settings={state.settings}
+              platformChoices={platformChoices}
+              activePlatforms={activePlatforms}
+              onStartOrResume={handleStartOrResume}
+              onPauseIdle={handlePauseIdle}
+              onReset={handleResetTimer}
+              onLogSession={handleLogSession}
+              onUpdateTimer={updateTimer}
+              onPlatformChange={handlePlatformChange}
+              focusMode
+              onToggleFocusMode={() => setFocusMode(false)}
+            />
+            <QuickSnippetsTray
+              snippets={state.snippets}
+              onCopy={handleCopySnippet}
+              onOpenAll={() => {
+                setFocusMode(false);
+                setView('snippets');
+              }}
+            />
+          </div>
+        ) : (
+          <>
+            {view === 'overview' && (
+              <div className="flex flex-col gap-5">
+                <EarningsBar
+                  today={metrics.today}
+                  week={metrics.week}
+                  month={metrics.month}
+                  monthExpensesKes={monthExpensesKes}
+                  pendingUsd={pendingUsd}
+                  paidUsd={paidUsd}
+                  settings={state.settings}
+                  syncingFx={syncingFx}
+                  onSyncFx={handleSyncFx}
+                  onUpdateSettings={updateSettings}
+                  liveEarnedUsd={liveEarnedUsd}
+                  liveActiveSeconds={activeSeconds}
+                />
+
+                <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+                  <div className="xl:col-span-7 flex flex-col gap-5">
+                    <ShiftTimer
+                      timer={state.timer}
+                      activeSeconds={activeSeconds}
+                      idleSeconds={idleSeconds}
+                      liveEarnedUsd={liveEarnedUsd}
+                      settings={state.settings}
+                      platformChoices={platformChoices}
+                      activePlatforms={activePlatforms}
+                      onStartOrResume={handleStartOrResume}
+                      onPauseIdle={handlePauseIdle}
+                      onReset={handleResetTimer}
+                      onLogSession={handleLogSession}
+                      onUpdateTimer={updateTimer}
+                      onPlatformChange={handlePlatformChange}
+                      focusMode={false}
+                      onToggleFocusMode={() => setFocusMode(true)}
+                    />
+                    <RecentSessions
+                      sessions={state.sessions}
+                      settings={state.settings}
+                      onViewAll={() => setView('logs')}
+                      onEdit={setEditingSession}
+                      onDelete={handleDeleteSession}
+                    />
+                  </div>
+
+                  <div className="xl:col-span-5 flex flex-col gap-5">
+                    <EarningsChart
+                      sessions={state.sessions}
+                      settings={state.settings}
+                      liveEarnedUsd={liveEarnedUsd}
+                      liveActiveSeconds={activeSeconds}
+                    />
+
+                    <DailyChecklistCard
+                      items={state.checklist}
+                      onToggle={handleToggleChecklist}
+                      onAdd={handleAddChecklist}
+                      onDelete={handleDeleteChecklist}
+                      onOpenWrap={() => setWrapOpen(true)}
+                    />
+
+                    <QuickSnippetsTray
+                      snippets={state.snippets}
+                      onCopy={handleCopySnippet}
+                      onOpenAll={() => setView('snippets')}
+                    />
+
+                    <section
+                      aria-label="Workspace quick actions"
+                      className="glass-panel rounded-xl p-4 sm:p-5 flex flex-col gap-3"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <h2 className="text-base font-semibold text-[#F8FAFC]">
+                          Upskilling Roadmap
+                        </h2>
+                        <button
+                          type="button"
+                          onClick={() => setView('skills')}
+                          className="text-xs font-medium text-[#34D399] hover:text-[#6EE7B7] whitespace-nowrap shrink-0"
+                        >
+                          Open checklist
+                        </button>
+                      </div>
+                      <div className="flex items-center justify-between text-xs text-[#94A3B8]">
+                        <span>Milestones completed</span>
+                        <span className="font-mono tabular-nums text-[#F8FAFC]">
+                          {skillsDone} / {skillsTotal} ({skillsPct}%)
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-[#00A859] to-[#34D399] origin-left transition-transform duration-200"
+                          style={{ transform: `scaleX(${skillsPct / 100})` }}
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-[#64748B]">
+                        <span className="truncate">
+                          Next:{' '}
+                          <span className="text-[#CBD5E1]">
+                            {state.skills.find((s) => !s.completed)?.title ??
+                              'All milestones completed'}
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setSearchOpen(true)}
+                          className="btn-press inline-flex items-center gap-1.5 rounded-md border border-white/[0.1] bg-white/[0.04] px-2.5 py-1 text-[11px] text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.09] shrink-0"
+                        >
+                          <Search className="h-3 w-3" />
+                          <span>Search</span>
+                          <kbd className="font-mono text-[10px] text-[#64748B]">Ctrl+K</kbd>
+                        </button>
+                      </div>
+                    </section>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {view === 'snippets' && (
+              <SnippetsView
+                snippets={state.snippets}
+                searchInputRef={snippetSearchRef}
+                onCopy={handleCopySnippet}
+                onAdd={handleAddSnippet}
+                onUpdate={handleUpdateSnippet}
+                onDelete={handleDeleteSnippet}
+              />
+            )}
+
+            {view === 'platforms' && (
+              <PlatformsView
+                platforms={state.platforms}
+                onAdd={handleAddPlatform}
+                onUpdate={handleUpdatePlatform}
+                onDelete={handleDeletePlatform}
+                onStartShift={handleStartShiftFromPlatform}
+              />
+            )}
+
+            {view === 'skills' && (
+              <SkillsView
+                skills={state.skills}
+                onToggle={handleToggleSkill}
+                onAdd={handleAddSkill}
+                onDelete={handleDeleteSkill}
+              />
+            )}
+
+            {view === 'logs' && (
+              <LogsView
+                sessions={state.sessions}
+                platforms={state.platforms}
+                expenses={state.expenses}
+                settings={state.settings}
+                platformChoices={platformChoices}
+                onAddManual={handleAddManualSession}
+                onEdit={setEditingSession}
+                onUpdatePayoutStatus={handleUpdatePayoutStatus}
+                onMarkPlatformPaid={handleMarkPlatformPaid}
+                onDelete={handleDeleteSession}
+                onAddExpense={handleAddExpense}
+                onUpdateExpense={handleUpdateExpense}
+                onDeleteExpense={handleDeleteExpense}
+                onExportCsv={handleExportCsv}
+                onExportExpensesCsv={handleExportExpensesCsv}
+                onOpenInvoice={() => setInvoiceOpen(true)}
+              />
+            )}
+          </>
+        )}
+      </main>
+
+      {/* Mobile Bottom Navigation */}
+      {!focusMode && (
+        <nav
+          aria-label="Mobile navigation"
+          className="print:hidden md:hidden fixed inset-x-0 bottom-0 z-30 h-14 border-t border-white/[0.08] bg-[#07090C]/80 backdrop-blur-xl grid grid-cols-5"
+        >
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = view === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setView(item.id)}
+                className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
+                  active ? 'text-[#34D399]' : 'text-[#64748B]'
+                }`}
+              >
+                <Icon className="h-4 w-4" aria-hidden="true" />
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
+
+      {/* Modals */}
+      <SessionEditModal
+        session={editingSession}
+        settings={state.settings}
+        platformChoices={platformChoices}
+        onClose={() => setEditingSession(null)}
+        onSave={handleSaveEditedSession}
+      />
+
+      <InvoiceModal
+        open={invoiceOpen}
+        onClose={() => setInvoiceOpen(false)}
+        sessions={state.sessions}
+        settings={state.settings}
+        onUpdateSettings={updateSettings}
+        onToast={pushToast}
+      />
+
+      <EndOfDayModal
+        open={wrapOpen}
+        onClose={() => setWrapOpen(false)}
+        sessions={state.sessions}
+        expenses={state.expenses}
+        checklist={state.checklist}
+        settings={state.settings}
+        onToast={pushToast}
+      />
+
+      <SnippetFillModal
+        snippet={fillSnippet}
+        onClose={() => setFillSnippet(null)}
+        onCopyText={(sn, resolved) => void executeSnippetCopy(sn, resolved)}
+      />
+
+      <GlobalSearchModal
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        sessions={state.sessions}
+        snippets={state.snippets}
+        platforms={state.platforms}
+        skills={state.skills}
+        expenses={state.expenses}
+        onNavigate={(v) => {
+          setFocusMode(false);
+          setView(v);
+        }}
+        onCopySnippet={handleCopySnippet}
+        onEditSession={setEditingSession}
+      />
+
+      <DataModal
+        open={dataOpen}
+        onClose={() => setDataOpen(false)}
+        state={state}
+        user={user}
+        cloudStatus={cloudStatus}
+        lastSyncedAt={lastSyncedAt}
+        syncingFx={syncingFx}
+        onSyncFx={handleSyncFx}
+        onSignIn={handleSignIn}
+        onSignOut={handleSignOut}
+        onSyncNow={() => {
+          if (user) void pullFromCloud(user.uid, false);
+        }}
+        onPushLocalToCloud={() => {
+          if (!user) return;
+          void runCloudTask((uid) => pushFullWorkspace(uid, stateRef.current)).then(() =>
+            pushToast('Local workspace uploaded to cloud', 'success')
+          );
+        }}
+        onUpdateSettings={updateSettings}
+        onExportJson={handleExportJson}
+        onExportCsv={handleExportCsv}
+        onImportState={(next) => {
+          setState(next);
+          pushToast('Backup restored', 'success');
+        }}
+        onClearLogs={() => {
+          const old = stateRef.current.sessions;
+          setState((prev) => ({ ...prev, sessions: [] }));
+          if (user && old.length > 0) {
+            void runCloudTask(async (uid) => {
+              await Promise.all(old.map((s) => removeSessionDoc(uid, s.id)));
+            });
+          }
+          pushToast('Earnings logs cleared', 'info');
+        }}
+        onResetAll={() => {
+          setState(createSeedState());
+          pushToast('Demo data restored', 'info');
+        }}
+      />
+
+      {/* Toast Stack */}
+      <div className="print:hidden">
+        <ToastStack toasts={toasts} onDismiss={dismissToast} />
+      </div>
+    </div>
+  );
+}

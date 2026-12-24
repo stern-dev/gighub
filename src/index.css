@@ -1,0 +1,218 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Nairobi Night Obsidian & Kenyan Accent Tokens */
+  --color-canvas: #07090c;
+  --color-surface: rgba(15, 20, 26, 0.62);
+  --color-surface-raised: rgba(23, 30, 39, 0.72);
+  --color-surface-inset: rgba(7, 10, 14, 0.55);
+  --color-line: rgba(255, 255, 255, 0.09);
+  --color-line-strong: rgba(255, 255, 255, 0.16);
+  --color-ink: #f8fafc;
+  --color-ink-muted: #94a3b8;
+  --color-ink-quiet: #64748b;
+
+  /* Kenyan Flag Accents (restrained) */
+  --color-kenya-green: #00a859;
+  --color-kenya-green-bright: #34d399;
+  --color-kenya-red: #c81e32;
+  --color-kenya-red-bright: #fb7185;
+  --color-accent: #10b981;
+  --color-accent-bright: #34d399;
+  --color-warn: #f59e0b;
+  --color-danger: #e11d48;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    letter-spacing: 0.008em;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: var(--font-display);
+    letter-spacing: -0.015em;
+    text-wrap: balance;
+  }
+
+  button:not(:disabled),
+  select:not(:disabled),
+  a[href] {
+    cursor: pointer;
+  }
+
+  /* Crisp accessible focus ring */
+  *:focus-visible {
+    outline: 2px solid #10b981;
+    outline-offset: 2px;
+  }
+
+  /* Hide numeric input spinner arrows cleanly */
+  input[type="number"]::-webkit-inner-spin-button,
+  input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  input[type="number"] {
+    -moz-appearance: textfield;
+  }
+
+  /* Sleek dark glass scrollbars */
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #07090c;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.14);
+    border-radius: 4px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.24);
+  }
+}
+
+/* Frosted Dark Glass Surface Utilities */
+.glass-panel {
+  background: rgba(14, 19, 25, 0.62);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 12px 32px -18px rgba(0, 0, 0, 0.8);
+}
+
+.glass-panel-strong {
+  background: rgba(13, 18, 24, 0.78);
+  backdrop-filter: blur(24px) saturate(145%);
+  -webkit-backdrop-filter: blur(24px) saturate(145%);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 20px 50px -20px rgba(0, 0, 0, 0.9);
+}
+
+.glass-inset {
+  background: rgba(7, 10, 14, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.glass-inset:focus {
+  border-color: rgba(16, 185, 129, 0.65);
+}
+
+/* 2px whisper-thin Kenyan tri-color hairline along the top edge */
+.kenya-hairline {
+  background: linear-gradient(
+    90deg,
+    #00a859 0%,
+    #00a859 34%,
+    rgba(248, 250, 252, 0.82) 34%,
+    rgba(248, 250, 252, 0.82) 37%,
+    rgba(248, 250, 252, 0.82) 63%,
+    #c81e32 63%,
+    #c81e32 100%
+  );
+  opacity: 0.75;
+}
+
+/* Subtle slow ambient orb drift (compositor-only transform/opacity) */
+@keyframes orbDriftA {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(28px, 18px, 0) scale(1.06);
+  }
+}
+
+@keyframes orbDriftB {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(-24px, -16px, 0) scale(1.05);
+  }
+}
+
+.ambient-orb-green {
+  animation: orbDriftA 22s ease-in-out infinite;
+}
+
+.ambient-orb-crimson {
+  animation: orbDriftB 26s ease-in-out infinite;
+}
+
+/* Crisp panel reveal on view switch */
+@keyframes viewEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.view-enter {
+  animation: viewEnter 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Smooth button tactile feedback */
+.btn-press {
+  transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease,
+    box-shadow 180ms ease;
+}
+
+.btn-press:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+/* Native select option background fallback on dark mode */
+select option {
+  background-color: #0e1319;
+  color: #f8fafc;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media print {
+  html,
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+}
