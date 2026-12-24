@@ -15,7 +15,7 @@ export function createSeedState(): GigHubState {
   const now = new Date().toISOString();
 
   return {
-    version: 3,
+    version: 4,
     settings: {
       usdToKes: 129.0,
       dailyGoalUsd: 60.0,
@@ -421,6 +421,7 @@ Date verified: ${new Date().toISOString().slice(0, 10)}`,
         updatedAt: now,
       },
     ],
+    invoices: [],
     timer: {
       status: 'idle',
       platform: 'DataAnnotation',
@@ -435,6 +436,9 @@ Date verified: ${new Date().toISOString().slice(0, 10)}`,
       activeStartedAtMs: null,
       accumulatedIdleMs: 0,
       idleStartedAtMs: null,
+      pomodoroEnabled: false,
+      pomodoroMinutes: 25,
+      pomodoroBreakMinutes: 5,
     },
   };
 }

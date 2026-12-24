@@ -77,6 +77,7 @@ service cloud.firestore {
         && isBoundedNumber(data.feePercentAtLog, 0, 99)
         && data.payoutStatus is string && data.payoutStatus in ['pending', 'processing', 'paid']
         && isOptionalString(data, 'paidAt', 64)
+        && isOptionalString(data, 'deletedAt', 64)
         && data.note is string && data.note.size() <= 400
         && data.startedAt is string && data.startedAt.size() <= 64
         && data.endedAt is string && data.endedAt.size() <= 64
@@ -95,6 +96,7 @@ service cloud.firestore {
         && data.content is string && data.content.size() >= 1 && data.content.size() <= 8000
         && data.pinned is bool
         && isBoundedNumber(data.copyCount, 0, 10000000)
+        && isOptionalString(data, 'deletedAt', 64)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -112,6 +114,7 @@ service cloud.firestore {
         && (!('feePercent' in data) || isBoundedNumber(data.feePercent, 0, 99))
         && (!('holdDays' in data) || isBoundedNumber(data.holdDays, 0, 365))
         && data.notes is string && data.notes.size() <= 500
+        && isOptionalString(data, 'deletedAt', 64)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -127,7 +130,62 @@ service cloud.firestore {
         && data.completed is bool
         && isOptionalString(data, 'targetDate', 32)
         && isOptionalString(data, 'resourceUrl', 400)
+        && isOptionalString(data, 'deletedAt', 64)
         && data.notes is string && data.notes.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: ExpenseItem
+    function isValidExpenseItem(data, userId) {
+      return data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.category is string && data.category in ['Internet', 'Power', 'Software & AI', 'Equipment', 'Workspace', 'Fees', 'Other']
+        && isBoundedNumber(data.amountKes, 0, 100000000)
+        && data.date is string && data.date.size() <= 32
+        && data.recurring is bool
+        && data.note is string && data.note.size() <= 400
+        && isOptionalString(data, 'deletedAt', 64)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: ChecklistItem
+    function isValidChecklistItem(data, userId) {
+      return data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 200
+        && data.done is bool
+        && data.dateKey is string && data.dateKey.size() <= 32
+        && isOptionalString(data, 'deletedAt', 64)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: SavedInvoice
+    function isValidSavedInvoice(data, userId) {
+      return data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 40
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 140
+        && data.platform is string && data.platform.size() <= 80
+        && data.issuedDate is string && data.issuedDate.size() <= 32
+        && data.dueDate is string && data.dueDate.size() <= 32
+        && data.status is string && data.status in ['draft', 'sent', 'paid']
+        && isOptionalString(data, 'paidAt', 64)
+        && data.sessionIds is list && data.sessionIds.size() <= 200
+        && data.customLines is list && data.customLines.size() <= 50
+        && isBoundedNumber(data.subtotalUsd, 0, 10000000)
+        && isBoundedNumber(data.feePercent, 0, 99)
+        && isBoundedNumber(data.taxPercent, 0, 80)
+        && isBoundedNumber(data.totalUsd, 0, 10000000)
+        && isBoundedNumber(data.fxRateAtIssue, 0.01, 10000)
+        && data.notes is string && data.notes.size() <= 600
+        && isOptionalString(data, 'deletedAt', 64)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -156,7 +214,7 @@ service cloud.firestore {
         && isOwner(userId)
         && isValidSessionLog(incoming(), userId)
         && incoming().keys().hasAll(['ownerId', 'platform', 'taskType', 'payMode', 'rateUsd', 'taskCount', 'activeSeconds', 'idleSeconds', 'earnedUsd', 'fxRateAtLog', 'feePercentAtLog', 'payoutStatus', 'note', 'startedAt', 'endedAt', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['ownerId', 'platform', 'taskType', 'payMode', 'rateUsd', 'taskCount', 'activeSeconds', 'idleSeconds', 'earnedUsd', 'fxRateAtLog', 'feePercentAtLog', 'payoutStatus', 'paidAt', 'note', 'startedAt', 'endedAt', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'platform', 'taskType', 'payMode', 'rateUsd', 'taskCount', 'activeSeconds', 'idleSeconds', 'earnedUsd', 'fxRateAtLog', 'feePercentAtLog', 'payoutStatus', 'paidAt', 'deletedAt', 'note', 'startedAt', 'endedAt', 'createdAt', 'updatedAt'])
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(userId) && isValidId(sessionId)
@@ -166,8 +224,9 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['payoutStatus', 'paidAt', 'updatedAt'])
-          || incoming().diff(existing()).affectedKeys().hasOnly(['platform', 'taskType', 'payMode', 'rateUsd', 'taskCount', 'activeSeconds', 'idleSeconds', 'earnedUsd', 'fxRateAtLog', 'feePercentAtLog', 'payoutStatus', 'paidAt', 'note', 'startedAt', 'endedAt', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['deletedAt', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['payoutStatus', 'paidAt', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['platform', 'taskType', 'payMode', 'rateUsd', 'taskCount', 'activeSeconds', 'idleSeconds', 'earnedUsd', 'fxRateAtLog', 'feePercentAtLog', 'payoutStatus', 'paidAt', 'deletedAt', 'note', 'startedAt', 'endedAt', 'updatedAt'])
         );
       allow delete: if isValidId(userId) && isValidId(sessionId) && isOwner(userId);
     }
@@ -179,7 +238,7 @@ service cloud.firestore {
         && isOwner(userId)
         && isValidSnippetItem(incoming(), userId)
         && incoming().keys().hasAll(['ownerId', 'title', 'category', 'tags', 'content', 'pinned', 'copyCount', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['ownerId', 'title', 'category', 'tags', 'content', 'pinned', 'copyCount', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'title', 'category', 'tags', 'content', 'pinned', 'copyCount', 'deletedAt', 'createdAt', 'updatedAt'])
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(userId) && isValidId(snippetId)
@@ -189,9 +248,10 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['copyCount', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['deletedAt', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['copyCount', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['pinned', 'updatedAt'])
-          || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'tags', 'content', 'pinned', 'copyCount', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'tags', 'content', 'pinned', 'copyCount', 'deletedAt', 'updatedAt'])
         );
       allow delete: if isValidId(userId) && isValidId(snippetId) && isOwner(userId);
     }
@@ -203,7 +263,7 @@ service cloud.firestore {
         && isOwner(userId)
         && isValidPlatformItem(incoming(), userId)
         && incoming().keys().hasAll(['ownerId', 'name', 'status', 'portalUrl', 'defaultRateUsd', 'payoutSchedule', 'notes', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['ownerId', 'name', 'status', 'portalUrl', 'defaultRateUsd', 'payoutSchedule', 'feePercent', 'holdDays', 'notes', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'name', 'status', 'portalUrl', 'defaultRateUsd', 'payoutSchedule', 'feePercent', 'holdDays', 'notes', 'deletedAt', 'createdAt', 'updatedAt'])
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(userId) && isValidId(platformId)
@@ -213,8 +273,9 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
-          || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'status', 'portalUrl', 'defaultRateUsd', 'payoutSchedule', 'feePercent', 'holdDays', 'notes', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['deletedAt', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'status', 'portalUrl', 'defaultRateUsd', 'payoutSchedule', 'feePercent', 'holdDays', 'notes', 'deletedAt', 'updatedAt'])
         );
       allow delete: if isValidId(userId) && isValidId(platformId) && isOwner(userId);
     }
@@ -226,7 +287,7 @@ service cloud.firestore {
         && isOwner(userId)
         && isValidSkillItem(incoming(), userId)
         && incoming().keys().hasAll(['ownerId', 'title', 'track', 'priority', 'completed', 'notes', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['ownerId', 'title', 'track', 'priority', 'completed', 'targetDate', 'resourceUrl', 'notes', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'title', 'track', 'priority', 'completed', 'targetDate', 'resourceUrl', 'notes', 'deletedAt', 'createdAt', 'updatedAt'])
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(userId) && isValidId(skillId)
@@ -236,25 +297,11 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'updatedAt'])
-          || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'track', 'priority', 'completed', 'targetDate', 'resourceUrl', 'notes', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['deletedAt', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'track', 'priority', 'completed', 'targetDate', 'resourceUrl', 'notes', 'deletedAt', 'updatedAt'])
         );
       allow delete: if isValidId(userId) && isValidId(skillId) && isOwner(userId);
-    }
-
-    // Validation Blueprint: ExpenseItem
-    function isValidExpenseItem(data, userId) {
-      return data.ownerId is string
-        && data.ownerId == userId
-        && data.ownerId == request.auth.uid
-        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
-        && data.category is string && data.category in ['Internet', 'Power', 'Software & AI', 'Equipment', 'Workspace', 'Fees', 'Other']
-        && isBoundedNumber(data.amountKes, 0, 100000000)
-        && data.date is string && data.date.size() <= 32
-        && data.recurring is bool
-        && data.note is string && data.note.size() <= 400
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
     }
 
     match /users/{userId}/expenses/{expenseId} {
@@ -264,7 +311,7 @@ service cloud.firestore {
         && isOwner(userId)
         && isValidExpenseItem(incoming(), userId)
         && incoming().keys().hasAll(['ownerId', 'title', 'category', 'amountKes', 'date', 'recurring', 'note', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['ownerId', 'title', 'category', 'amountKes', 'date', 'recurring', 'note', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'title', 'category', 'amountKes', 'date', 'recurring', 'note', 'deletedAt', 'createdAt', 'updatedAt'])
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(userId) && isValidId(expenseId)
@@ -273,20 +320,11 @@ service cloud.firestore {
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'amountKes', 'date', 'recurring', 'note', 'updatedAt']);
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['deletedAt', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'amountKes', 'date', 'recurring', 'note', 'deletedAt', 'updatedAt'])
+        );
       allow delete: if isValidId(userId) && isValidId(expenseId) && isOwner(userId);
-    }
-
-    // Validation Blueprint: ChecklistItem
-    function isValidChecklistItem(data, userId) {
-      return data.ownerId is string
-        && data.ownerId == userId
-        && data.ownerId == request.auth.uid
-        && data.text is string && data.text.size() >= 1 && data.text.size() <= 200
-        && data.done is bool
-        && data.dateKey is string && data.dateKey.size() <= 32
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
     }
 
     match /users/{userId}/checklist/{itemId} {
@@ -296,7 +334,7 @@ service cloud.firestore {
         && isOwner(userId)
         && isValidChecklistItem(incoming(), userId)
         && incoming().keys().hasAll(['ownerId', 'text', 'done', 'dateKey', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['ownerId', 'text', 'done', 'dateKey', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'text', 'done', 'dateKey', 'deletedAt', 'createdAt', 'updatedAt'])
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(userId) && isValidId(itemId)
@@ -306,10 +344,35 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['done', 'updatedAt'])
-          || incoming().diff(existing()).affectedKeys().hasOnly(['text', 'done', 'dateKey', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['deletedAt', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['done', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['text', 'done', 'dateKey', 'deletedAt', 'updatedAt'])
         );
       allow delete: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
+    }
+
+    match /users/{userId}/invoices/{invoiceId} {
+      allow get: if isValidId(userId) && isValidId(invoiceId) && isOwner(userId);
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(userId) && isValidId(invoiceId)
+        && isOwner(userId)
+        && isValidSavedInvoice(incoming(), userId)
+        && incoming().keys().hasAll(['ownerId', 'invoiceNumber', 'clientName', 'platform', 'issuedDate', 'dueDate', 'status', 'sessionIds', 'customLines', 'subtotalUsd', 'feePercent', 'taxPercent', 'totalUsd', 'fxRateAtIssue', 'notes', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'invoiceNumber', 'clientName', 'platform', 'issuedDate', 'dueDate', 'status', 'paidAt', 'sessionIds', 'customLines', 'subtotalUsd', 'feePercent', 'taxPercent', 'totalUsd', 'fxRateAtIssue', 'notes', 'deletedAt', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isValidId(invoiceId)
+        && isOwner(userId)
+        && isValidSavedInvoice(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['deletedAt', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paidAt', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['invoiceNumber', 'clientName', 'platform', 'issuedDate', 'dueDate', 'status', 'paidAt', 'sessionIds', 'customLines', 'subtotalUsd', 'feePercent', 'taxPercent', 'totalUsd', 'fxRateAtIssue', 'notes', 'deletedAt', 'updatedAt'])
+        );
+      allow delete: if isValidId(userId) && isValidId(invoiceId) && isOwner(userId);
     }
   }
 }

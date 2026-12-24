@@ -4,6 +4,7 @@ import type {
   ExpenseItem,
   GigHubState,
   PayoutStatus,
+  SavedInvoice,
   SessionLog,
 } from '../types';
 import { createSeedState } from '../data/seedData';
@@ -12,7 +13,8 @@ export const STORAGE_KEY = 'gighub_state_v1';
 
 export function createIdleTimer(
   platform = 'DataAnnotation',
-  rateUsd = 20
+  rateUsd = 20,
+  prev?: Partial<ActiveTimerState>
 ): ActiveTimerState {
   return {
     status: 'idle',
@@ -28,6 +30,9 @@ export function createIdleTimer(
     activeStartedAtMs: null,
     accumulatedIdleMs: 0,
     idleStartedAtMs: null,
+    pomodoroEnabled: Boolean(prev?.pomodoroEnabled),
+    pomodoroMinutes: prev?.pomodoroMinutes ?? 25,
+    pomodoroBreakMinutes: prev?.pomodoroBreakMinutes ?? 5,
   };
 }
 
@@ -89,6 +94,9 @@ export function loadState(): GigHubState {
       checklist: Array.isArray(parsed.checklist)
         ? (parsed.checklist as ChecklistItem[])
         : seed.checklist,
+      invoices: Array.isArray(parsed.invoices)
+        ? (parsed.invoices as SavedInvoice[])
+        : [],
       timer:
         parsed.timer && typeof parsed.timer === 'object'
           ? { ...createIdleTimer(), ...parsed.timer }
@@ -172,6 +180,7 @@ export function validateImportedBackup(data: unknown): GigHubState {
     skills: obj.skills,
     expenses: Array.isArray(obj.expenses) ? (obj.expenses as ExpenseItem[]) : [],
     checklist: Array.isArray(obj.checklist) ? (obj.checklist as ChecklistItem[]) : seed.checklist,
+    invoices: Array.isArray(obj.invoices) ? (obj.invoices as SavedInvoice[]) : [],
     timer:
       obj.timer && typeof obj.timer === 'object'
         ? { ...createIdleTimer(), ...obj.timer }

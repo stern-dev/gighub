@@ -159,6 +159,69 @@
   animation: orbDriftB 26s ease-in-out infinite;
 }
 
+/* Subtle glowing pulse for the active running shift timer */
+@keyframes timerGlowPulse {
+  0%, 100% {
+    text-shadow: 0 0 18px rgba(0, 168, 89, 0.24), 0 0 4px rgba(52, 211, 153, 0.14);
+  }
+  50% {
+    text-shadow: 0 0 32px rgba(16, 185, 129, 0.5), 0 0 10px rgba(52, 211, 153, 0.34);
+  }
+}
+
+@keyframes timerHaloPulse {
+  0%, 100% {
+    opacity: 0.7;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes timerBorderPulse {
+  0%, 100% {
+    border-color: rgba(16, 185, 129, 0.22);
+    box-shadow:
+      inset 0 1px 0 rgba(52, 211, 153, 0.12),
+      0 12px 32px -18px rgba(0, 0, 0, 0.8),
+      0 0 0 0 rgba(16, 185, 129, 0.08);
+  }
+  50% {
+    border-color: rgba(52, 211, 153, 0.42);
+    box-shadow:
+      inset 0 1px 0 rgba(52, 211, 153, 0.2),
+      0 12px 36px -16px rgba(0, 168, 89, 0.28),
+      0 0 24px -6px rgba(16, 185, 129, 0.22);
+  }
+}
+
+@keyframes trackingRingPulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.75;
+  }
+  100% {
+    transform: scale(2.4);
+    opacity: 0;
+  }
+}
+
+.timer-glow-pulse {
+  animation: timerGlowPulse 2.8s ease-in-out infinite;
+}
+
+.timer-halo-pulse {
+  animation: timerHaloPulse 3.4s ease-in-out infinite;
+}
+
+.timer-border-pulse {
+  animation: timerBorderPulse 3.4s ease-in-out infinite;
+}
+
+.tracking-dot-ring {
+  animation: trackingRingPulse 2s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
 /* Crisp panel reveal on view switch */
 @keyframes viewEnter {
   from {

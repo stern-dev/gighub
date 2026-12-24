@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   Check,
+  Pencil,
   Plus,
   Trash2,
   ExternalLink,
@@ -12,12 +13,13 @@ import {
   type SkillPriority,
   type SkillTrack,
 } from '../types';
-import { makeId, sanitizeUrl } from '../utils/format';
+import { getTargetDateCue, makeId, sanitizeUrl } from '../utils/format';
 
 interface SkillsViewProps {
   skills: SkillItem[];
   onToggle: (id: string) => void;
   onAdd: (item: SkillItem) => void;
+  onUpdate: (item: SkillItem) => void;
   onDelete: (id: string) => void;
 }
 
@@ -31,10 +33,12 @@ export function SkillsView({
   skills,
   onToggle,
   onAdd,
+  onUpdate,
   onDelete,
 }: SkillsViewProps) {
   const [filter, setFilter] = useState<'all' | 'open' | 'done'>('all');
   const [editorOpen, setEditorOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
 
   const [title, setTitle] = useState('');
   const [track, setTrack] = useState<SkillTrack>('AI Evaluation & Prompting');
@@ -48,19 +52,60 @@ export function SkillsView({
   const overallPct =
     totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
 
+  const openNew = () => {
+    setEditingId(null);
+    setTitle('');
+    setTrack('AI Evaluation & Prompting');
+    setPriority('Medium');
+    setTargetDate('');
+    setResourceUrl('');
+    setNotes('');
+    setEditorOpen(true);
+  };
+
+  const openEdit = (item: SkillItem) => {
+    setEditingId(item.id);
+    setTitle(item.title);
+    setTrack(item.track);
+    setPriority(item.priority);
+    setTargetDate(item.targetDate || '');
+    setResourceUrl(item.resourceUrl || '');
+    setNotes(item.notes || '');
+    setEditorOpen(true);
+  };
+
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
-    onAdd({
-      id: makeId('sk'),
-      title: title.trim(),
-      track,
-      priority,
-      completed: false,
-      targetDate: targetDate || undefined,
-      resourceUrl: sanitizeUrl(resourceUrl) || undefined,
-      notes: notes.trim(),
-    });
+    const nowIso = new Date().toISOString();
+    if (editingId) {
+      const existing = skills.find((s) => s.id === editingId);
+      if (existing) {
+        onUpdate({
+          ...existing,
+          title: title.trim(),
+          track,
+          priority,
+          targetDate: targetDate || undefined,
+          resourceUrl: sanitizeUrl(resourceUrl) || undefined,
+          notes: notes.trim(),
+          updatedAt: nowIso,
+        });
+      }
+    } else {
+      onAdd({
+        id: makeId('sk'),
+        title: title.trim(),
+        track,
+        priority,
+        completed: false,
+        targetDate: targetDate || undefined,
+        resourceUrl: sanitizeUrl(resourceUrl) || undefined,
+        notes: notes.trim(),
+        updatedAt: nowIso,
+      });
+    }
+    setEditingId(null);
     setTitle('');
     setTargetDate('');
     setResourceUrl('');
@@ -82,7 +127,7 @@ export function SkillsView({
         </div>
         <button
           type="button"
-          onClick={() => setEditorOpen((v) => !v)}
+          onClick={() => (editorOpen && !editingId ? setEditorOpen(false) : openNew())}
           className="btn-press inline-flex h-10 items-center gap-2 rounded-lg bg-[#00A859] px-4 text-sm font-semibold text-[#F8FAFC] hover:bg-[#10B981] shadow-[0_6px_20px_-8px_rgba(0,168,89,0.55)] whitespace-nowrap shrink-0"
         >
           <Plus className="h-4 w-4" aria-hidden="true" />
@@ -143,7 +188,7 @@ export function SkillsView({
         >
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold text-[#F1F5F9]">
-              New Skill or Certification Milestone
+              {editingId ? 'Edit Milestone' : 'New Skill or Certification Milestone'}
             </h2>
             <button
               type="button"
@@ -236,7 +281,7 @@ export function SkillsView({
               type="submit"
               className="btn-press h-9 rounded-lg bg-[#00A859] px-4 text-xs font-semibold text-[#F8FAFC] hover:bg-[#10B981]"
             >
-              Save Milestone
+              {editingId ? 'Update Milestone' : 'Save Milestone'}
             </button>
           </div>
         </form>
@@ -290,84 +335,105 @@ export function SkillsView({
                 </div>
               ) : (
                 <ul className="divide-y divide-white/[0.07]">
-                  {visible.map((item) => (
-                    <li
-                      key={item.id}
-                      className="flex items-start gap-3 px-4 py-3 sm:px-5 hover:bg-white/[0.04] transition-colors"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => onToggle(item.id)}
-                        role="checkbox"
-                        aria-checked={item.completed}
-                        aria-label={`Mark "${item.title}" as ${
-                          item.completed ? 'incomplete' : 'completed'
-                        }`}
-                        className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded border transition-colors ${
-                          item.completed
-                            ? 'border-[#10B981] bg-gradient-to-r from-[#00A859] to-[#34D399] text-[#052E16]'
-                            : 'border-[#3B4756] bg-[#0E1217] hover:border-[#10B981]'
-                        }`}
+                  {visible.map((item) => {
+                    const cue = !item.completed
+                      ? getTargetDateCue(item.targetDate)
+                      : null;
+                    return (
+                      <li
+                        key={item.id}
+                        className="flex items-start gap-3 px-4 py-3 sm:px-5 hover:bg-white/[0.04] transition-colors"
                       >
-                        {item.completed && (
-                          <Check className="h-3.5 w-3.5 stroke-[2.5]" />
-                        )}
-                      </button>
-
-                      <div className="min-w-0 flex-1">
-                        <div
-                          className={`text-sm leading-snug ${
-                            item.completed
-                              ? 'text-[#64748B] line-through'
-                              : 'text-[#F1F5F9]'
-                          }`}
-                        >
-                          {item.title}
-                        </div>
-                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#64748B]">
-                          <span className={PRIORITY_TEXT[item.priority]}>
-                            {item.priority} priority
-                          </span>
-                          {item.targetDate && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="font-mono tabular-nums">
-                                Target {item.targetDate}
-                              </span>
-                            </>
-                          )}
-                          {item.notes && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="truncate">{item.notes}</span>
-                            </>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1 shrink-0">
-                        {item.resourceUrl && (
-                          <a
-                            href={item.resourceUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            aria-label={`Open resource for ${item.title}`}
-                            className="p-1.5 text-[#64748B] hover:text-[#F1F5F9]"
-                          >
-                            <ExternalLink className="h-3.5 w-3.5" />
-                          </a>
-                        )}
                         <button
                           type="button"
-                          onClick={() => onDelete(item.id)}
-                          aria-label={`Delete ${item.title}`}
-                          className="p-1.5 text-[#64748B] hover:text-[#FB7185]"
+                          onClick={() => onToggle(item.id)}
+                          role="checkbox"
+                          aria-checked={item.completed}
+                          aria-label={`Mark "${item.title}" as ${
+                            item.completed ? 'incomplete' : 'completed'
+                          }`}
+                          className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded border transition-colors ${
+                            item.completed
+                              ? 'border-[#10B981] bg-gradient-to-r from-[#00A859] to-[#34D399] text-[#052E16]'
+                              : 'border-[#3B4756] bg-[#0E1217] hover:border-[#10B981]'
+                          }`}
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          {item.completed && (
+                            <Check className="h-3.5 w-3.5 stroke-[2.5]" />
+                          )}
                         </button>
-                      </div>
-                    </li>
-                  ))}
+
+                        <div className="min-w-0 flex-1">
+                          <div
+                            className={`text-sm leading-snug ${
+                              item.completed
+                                ? 'text-[#64748B] line-through'
+                                : 'text-[#F1F5F9]'
+                            }`}
+                          >
+                            {item.title}
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#64748B]">
+                            <span className={PRIORITY_TEXT[item.priority]}>
+                              {item.priority} priority
+                            </span>
+                            {item.targetDate && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span
+                                  className={`font-mono tabular-nums ${
+                                    cue?.tone === 'overdue'
+                                      ? 'text-[#FB7185] font-medium'
+                                      : cue?.tone === 'soon'
+                                      ? 'text-[#F59E0B] font-medium'
+                                      : ''
+                                  }`}
+                                >
+                                  {cue ? cue.label : `Target ${item.targetDate}`}
+                                </span>
+                              </>
+                            )}
+                            {item.notes && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="truncate">{item.notes}</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          {item.resourceUrl && (
+                            <a
+                              href={item.resourceUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              aria-label={`Open resource for ${item.title}`}
+                              className="p-1.5 text-[#64748B] hover:text-[#F1F5F9]"
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" />
+                            </a>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openEdit(item)}
+                            aria-label={`Edit ${item.title}`}
+                            className="p-1.5 text-[#64748B] hover:text-[#F8FAFC]"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDelete(item.id)}
+                            aria-label={`Delete ${item.title}`}
+                            className="p-1.5 text-[#64748B] hover:text-[#FB7185]"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </section>

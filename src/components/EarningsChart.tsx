@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
+import { Flame } from 'lucide-react';
 import type { AppSettings, SessionLog } from '../types';
 import {
+  computeWorkStreak,
   formatDurationCompact,
   formatKes,
   formatUsd,
@@ -15,11 +17,13 @@ interface EarningsChartProps {
   liveActiveSeconds: number;
 }
 
-interface DayBucket {
+type ChartRange = '7d' | '30d' | 'monthly';
+
+interface Bucket {
   key: string;
   label: string;
   fullLabel: string;
-  isToday: boolean;
+  isCurrent: boolean;
   loggedUsd: number;
   liveUsd: number;
   totalUsd: number;
@@ -32,17 +36,68 @@ export function EarningsChart({
   liveEarnedUsd,
   liveActiveSeconds,
 }: EarningsChartProps) {
+  const [range, setRange] = useState<ChartRange>('7d');
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
-  const days = useMemo<DayBucket[]>(() => {
+  const streak = useMemo(() => computeWorkStreak(sessions), [sessions]);
+
+  const buckets = useMemo<Bucket[]>(() => {
     const now = new Date();
     now.setHours(0, 0, 0, 0);
-    const list: DayBucket[] = [];
+    const list: Bucket[] = [];
 
-    for (let offset = 6; offset >= 0; offset--) {
-      const d = new Date(now);
-      d.setDate(now.getDate() - offset);
-      const isToday = offset === 0;
+    if (range === '7d' || range === '30d') {
+      const count = range === '7d' ? 7 : 30;
+      for (let offset = count - 1; offset >= 0; offset--) {
+        const d = new Date(now);
+        d.setDate(now.getDate() - offset);
+        const isCurrent = offset === 0;
+
+        let loggedUsd = 0;
+        let activeSeconds = 0;
+
+        for (const s of sessions) {
+          const sd = new Date(s.endedAt);
+          if (Number.isNaN(sd.getTime())) continue;
+          if (isSameDay(sd, d)) {
+            loggedUsd += s.earnedUsd;
+            activeSeconds += s.activeSeconds;
+          }
+        }
+
+        const liveUsd = isCurrent ? liveEarnedUsd : 0;
+        const secsWithLive = isCurrent ? activeSeconds + liveActiveSeconds : activeSeconds;
+
+        list.push({
+          key: d.toISOString().slice(0, 10),
+          label: isCurrent
+            ? 'Today'
+            : range === '7d'
+            ? d.toLocaleDateString('en-US', { weekday: 'short' })
+            : offset % 7 === 0 || offset === count - 1
+            ? `${d.getMonth() + 1}/${d.getDate()}`
+            : '',
+          fullLabel: d.toLocaleDateString('en-US', {
+            weekday: 'short',
+            month: 'short',
+            day: 'numeric',
+          }),
+          isCurrent,
+          loggedUsd,
+          liveUsd,
+          totalUsd: loggedUsd + liveUsd,
+          activeSeconds: secsWithLive,
+        });
+      }
+      return list;
+    }
+
+    // Monthly (last 6 months)
+    for (let offset = 5; offset >= 0; offset--) {
+      const mDate = new Date(now.getFullYear(), now.getMonth() - offset, 1);
+      const y = mDate.getFullYear();
+      const m = mDate.getMonth();
+      const isCurrent = offset === 0;
 
       let loggedUsd = 0;
       let activeSeconds = 0;
@@ -50,41 +105,54 @@ export function EarningsChart({
       for (const s of sessions) {
         const sd = new Date(s.endedAt);
         if (Number.isNaN(sd.getTime())) continue;
-        if (isSameDay(sd, d)) {
+        if (sd.getFullYear() === y && sd.getMonth() === m) {
           loggedUsd += s.earnedUsd;
           activeSeconds += s.activeSeconds;
         }
       }
 
-      const liveUsd = isToday ? liveEarnedUsd : 0;
-      const secsWithLive = isToday ? activeSeconds + liveActiveSeconds : activeSeconds;
+      const liveUsd = isCurrent ? liveEarnedUsd : 0;
+      const secsWithLive = isCurrent ? activeSeconds + liveActiveSeconds : activeSeconds;
 
       list.push({
-        key: d.toISOString().slice(0, 10),
-        label: isToday
-          ? 'Today'
-          : d.toLocaleDateString('en-US', { weekday: 'short' }),
-        fullLabel: d.toLocaleDateString('en-US', {
-          weekday: 'short',
-          month: 'short',
-          day: 'numeric',
+        key: `${y}-${String(m + 1).padStart(2, '0')}`,
+        label: mDate.toLocaleDateString('en-US', { month: 'short' }),
+        fullLabel: mDate.toLocaleDateString('en-US', {
+          month: 'long',
+          year: 'numeric',
         }),
-        isToday,
+        isCurrent,
         loggedUsd,
         liveUsd,
         totalUsd: loggedUsd + liveUsd,
         activeSeconds: secsWithLive,
       });
     }
-
     return list;
-  }, [sessions, liveEarnedUsd, liveActiveSeconds]);
+  }, [range, sessions, liveEarnedUsd, liveActiveSeconds]);
 
-  const total7dUsd = days.reduce((acc, d) => acc + d.totalUsd, 0);
+  const totalUsd = buckets.reduce((acc, b) => acc + b.totalUsd, 0);
+  const goalRef =
+    range === 'monthly' ? settings.monthlyGoalUsd : settings.dailyGoalUsd;
+
+  // Daily average & goal pace forecast
+  const activeDayAvg = useMemo(() => {
+    if (range === 'monthly') {
+      const monthsWithWork = buckets.filter((b) => b.totalUsd > 0).length;
+      return monthsWithWork > 0 ? totalUsd / monthsWithWork : 0;
+    }
+    return totalUsd / buckets.length;
+  }, [range, buckets, totalUsd]);
+
+  const goalDelta =
+    range !== 'monthly' && settings.dailyGoalUsd > 0
+      ? activeDayAvg - settings.dailyGoalUsd
+      : 0;
+
   const maxVal = Math.max(
-    settings.dailyGoalUsd > 0 ? settings.dailyGoalUsd * 1.15 : 0,
-    ...days.map((d) => d.totalUsd),
-    20
+    goalRef > 0 ? goalRef * 1.15 : 0,
+    ...buckets.map((b) => b.totalUsd),
+    range === 'monthly' ? 100 : 20
   );
 
   // SVG geometry
@@ -93,55 +161,125 @@ export function EarningsChart({
   const padTop = 14;
   const padBottom = 6;
   const innerH = chartH - padTop - padBottom;
-  const slotW = chartW / 7;
-  const barW = 24;
+  const slotW = chartW / buckets.length;
+  const barW = range === '30d' ? Math.max(5, slotW - 4) : range === '7d' ? 24 : 28;
 
   const goalY =
-    settings.dailyGoalUsd > 0 && settings.dailyGoalUsd <= maxVal
-      ? padTop + innerH - (settings.dailyGoalUsd / maxVal) * innerH
+    goalRef > 0 && goalRef <= maxVal
+      ? padTop + innerH - (goalRef / maxVal) * innerH
       : null;
 
-  const activeIndex = hoveredIdx ?? 6; // Default highlight Today
-  const activeDay = days[activeIndex];
+  const safeIdx =
+    hoveredIdx !== null && hoveredIdx < buckets.length
+      ? hoveredIdx
+      : buckets.length - 1;
+  const activeBucket = buckets[safeIdx];
   const activeKes = usdToKes(
-    activeDay.totalUsd,
+    activeBucket.totalUsd,
     settings.usdToKes,
     settings.deductFees,
     settings.feePercent
   );
 
+  const rangeTitle =
+    range === '7d'
+      ? '7-Day Earnings'
+      : range === '30d'
+      ? '30-Day Earnings'
+      : 'Monthly Earnings';
+
   return (
     <section
-      aria-label="Last 7 days earnings trend"
+      aria-label={`${rangeTitle} trend`}
       className="glass-panel rounded-xl p-4 sm:p-5 flex flex-col gap-3.5"
     >
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h2 className="text-base font-semibold text-[#F8FAFC]">
-            7-Day Earnings
-          </h2>
+      <div className="flex flex-wrap items-start justify-between gap-2.5">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-base font-semibold text-[#F8FAFC]">
+              {rangeTitle}
+            </h2>
+            {streak > 0 && (
+              <span className="inline-flex items-center gap-1 text-xs font-mono text-[#F59E0B] tabular-nums">
+                <Flame className="h-3.5 w-3.5" aria-hidden="true" />
+                {streak}d streak
+              </span>
+            )}
+          </div>
           <p className="mt-0.5 font-mono text-xs text-[#94A3B8] tabular-nums">
-            {activeDay.fullLabel} ·{' '}
+            {activeBucket.fullLabel} ·{' '}
             <span className="text-[#F8FAFC] font-medium">
-              {formatUsd(activeDay.totalUsd)}
+              {formatUsd(activeBucket.totalUsd)}
             </span>{' '}
             ({formatKes(activeKes)})
-            {activeDay.activeSeconds > 0
-              ? ` · ${formatDurationCompact(activeDay.activeSeconds)}`
+            {activeBucket.activeSeconds > 0
+              ? ` · ${formatDurationCompact(activeBucket.activeSeconds)}`
               : ''}
           </p>
         </div>
-        <div className="text-right shrink-0">
-          <div className="text-[11px] text-[#64748B]">7-day total</div>
-          <div className="font-mono text-sm font-semibold text-[#34D399] tabular-nums">
-            {formatUsd(total7dUsd)}
-          </div>
+
+        <div
+          className="inline-flex rounded-lg border border-white/[0.09] bg-black/35 p-0.5 shrink-0"
+          role="group"
+          aria-label="Chart range"
+        >
+          {(
+            [
+              { id: '7d', label: '7D' },
+              { id: '30d', label: '30D' },
+              { id: 'monthly', label: '6M' },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                setRange(item.id);
+                setHoveredIdx(null);
+              }}
+              className={`btn-press rounded-md px-2 py-1 text-[11px] font-medium ${
+                range === item.id
+                  ? 'bg-white/[0.12] text-[#F8FAFC]'
+                  : 'text-[#94A3B8] hover:text-[#F8FAFC]'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
         </div>
       </div>
 
-      {total7dUsd === 0 ? (
+      {/* Period total & pace summary line */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#94A3B8] font-mono tabular-nums">
+        <span>
+          Total:{' '}
+          <span className="font-semibold text-[#34D399]">{formatUsd(totalUsd)}</span>
+        </span>
+        {range !== 'monthly' ? (
+          <span>
+            Avg {formatUsd(activeDayAvg)}/d
+            {settings.dailyGoalUsd > 0 && (
+              <span
+                className={goalDelta >= 0 ? 'text-[#34D399]' : 'text-[#F59E0B]'}
+              >
+                {' '}
+                ·{' '}
+                {goalDelta >= 0
+                  ? 'hitting goal'
+                  : `need +${formatUsd(Math.abs(goalDelta))}/d`}
+              </span>
+            )}
+          </span>
+        ) : (
+          <span>
+            Avg {formatUsd(activeDayAvg)}/mo
+          </span>
+        )}
+      </div>
+
+      {totalUsd === 0 ? (
         <div className="flex h-[138px] items-center justify-center rounded-lg glass-inset px-4 text-center text-xs text-[#64748B]">
-          Log your first shift this week to see your daily earnings trend.
+          Log a shift to see your {rangeTitle.toLowerCase()} trend.
         </div>
       ) : (
         <div className="flex flex-col gap-1.5">
@@ -150,7 +288,7 @@ export function EarningsChart({
               viewBox={`0 0 ${chartW} ${chartH}`}
               className="w-full h-auto overflow-visible"
               role="img"
-              aria-label="Bar chart of daily earnings over the last 7 days"
+              aria-label={`Bar chart for ${rangeTitle}`}
             >
               <defs>
                 <linearGradient id="kenyaBarGrad" x1="0" y1="0" x2="0" y2="1">
@@ -167,7 +305,6 @@ export function EarningsChart({
                 </linearGradient>
               </defs>
 
-              {/* Baseline */}
               <line
                 x1={0}
                 y1={padTop + innerH}
@@ -177,7 +314,6 @@ export function EarningsChart({
                 strokeWidth="1"
               />
 
-              {/* Subtle dashed daily goal reference line */}
               {goalY !== null && (
                 <>
                   <line
@@ -197,43 +333,39 @@ export function EarningsChart({
                     fontSize="8.5"
                     fontFamily="JetBrains Mono, monospace"
                   >
-                    Goal {formatUsd(settings.dailyGoalUsd, false)}
+                    Goal {formatUsd(goalRef, false)}
                   </text>
                 </>
               )}
 
-              {/* Bars */}
-              {days.map((day, idx) => {
+              {buckets.map((bucket, idx) => {
                 const cx = idx * slotW + slotW / 2;
                 const x = cx - barW / 2;
                 const totalH =
-                  day.totalUsd > 0
-                    ? Math.max(4, (day.totalUsd / maxVal) * innerH)
+                  bucket.totalUsd > 0
+                    ? Math.max(4, (bucket.totalUsd / maxVal) * innerH)
                     : 0;
                 const loggedH =
-                  day.loggedUsd > 0
-                    ? Math.max(3, (day.loggedUsd / maxVal) * innerH)
+                  bucket.loggedUsd > 0
+                    ? Math.max(3, (bucket.loggedUsd / maxVal) * innerH)
                     : 0;
                 const y = padTop + innerH - totalH;
                 const yLogged = padTop + innerH - loggedH;
-                const hitGoal =
-                  settings.dailyGoalUsd > 0 &&
-                  day.totalUsd >= settings.dailyGoalUsd;
-                const isSelected = idx === activeIndex;
+                const hitGoal = goalRef > 0 && bucket.totalUsd >= goalRef;
+                const isSelected = idx === safeIdx;
 
                 return (
                   <g
-                    key={day.key}
+                    key={bucket.key}
                     className="cursor-pointer"
                     tabIndex={0}
                     role="button"
-                    aria-label={`${day.fullLabel}: ${formatUsd(day.totalUsd)}`}
+                    aria-label={`${bucket.fullLabel}: ${formatUsd(bucket.totalUsd)}`}
                     onMouseEnter={() => setHoveredIdx(idx)}
                     onMouseLeave={() => setHoveredIdx(null)}
                     onFocus={() => setHoveredIdx(idx)}
                     onBlur={() => setHoveredIdx(null)}
                   >
-                    {/* Invisible hit zone */}
                     <rect
                       x={idx * slotW}
                       y={0}
@@ -241,58 +373,49 @@ export function EarningsChart({
                       height={chartH}
                       fill="transparent"
                     />
-
-                    {/* Faint vertical hover band */}
                     {isSelected && (
                       <rect
-                        x={cx - barW / 2 - 4}
+                        x={cx - barW / 2 - (range === '30d' ? 1.5 : 4)}
                         y={padTop - 2}
-                        width={barW + 8}
+                        width={barW + (range === '30d' ? 3 : 8)}
                         height={innerH + 4}
-                        rx="6"
-                        fill="rgba(255,255,255,0.035)"
+                        rx="5"
+                        fill="rgba(255,255,255,0.045)"
                       />
                     )}
-
-                    {/* Empty day tick */}
-                    {day.totalUsd === 0 && (
+                    {bucket.totalUsd === 0 && (
                       <rect
-                        x={x + 4}
+                        x={x + Math.min(4, barW * 0.2)}
                         y={padTop + innerH - 2}
-                        width={barW - 8}
+                        width={Math.max(2, barW - Math.min(8, barW * 0.4))}
                         height={2}
                         rx="1"
                         fill="rgba(255,255,255,0.12)"
                       />
                     )}
-
-                    {/* Logged portion */}
                     {loggedH > 0 && (
                       <rect
                         x={x}
-                        y={day.liveUsd > 0 ? yLogged : y}
+                        y={bucket.liveUsd > 0 ? yLogged : y}
                         width={barW}
-                        height={day.liveUsd > 0 ? loggedH : totalH}
-                        rx="4"
+                        height={bucket.liveUsd > 0 ? loggedH : totalH}
+                        rx={range === '30d' ? 2 : 4}
                         fill={
                           hitGoal
                             ? 'url(#goalHitGrad)'
-                            : isSelected || day.isToday
+                            : isSelected || bucket.isCurrent
                             ? 'url(#kenyaBarGrad)'
                             : 'url(#kenyaBarMuted)'
                         }
-                        className="transition-opacity duration-150"
                       />
                     )}
-
-                    {/* Live active session sliver on top of Today */}
-                    {day.liveUsd > 0 && totalH > loggedH && (
+                    {bucket.liveUsd > 0 && totalH > loggedH && (
                       <rect
                         x={x}
                         y={y}
                         width={barW}
                         height={Math.max(3, totalH - loggedH - 1)}
-                        rx="3"
+                        rx={range === '30d' ? 1.5 : 3}
                         fill="rgba(200, 30, 50, 0.72)"
                       />
                     )}
@@ -302,24 +425,31 @@ export function EarningsChart({
             </svg>
           </div>
 
-          {/* Day labels */}
-          <div className="grid grid-cols-7 text-center">
-            {days.map((day, idx) => (
+          <div
+            className={`grid text-center ${
+              range === '7d'
+                ? 'grid-cols-7'
+                : range === 'monthly'
+                ? 'grid-cols-6'
+                : 'grid-cols-[repeat(30,minmax(0,1fr))]'
+            }`}
+          >
+            {buckets.map((bucket, idx) => (
               <button
-                key={day.key}
+                key={bucket.key}
                 type="button"
                 onMouseEnter={() => setHoveredIdx(idx)}
                 onMouseLeave={() => setHoveredIdx(null)}
                 onFocus={() => setHoveredIdx(idx)}
-                className={`text-[11px] font-medium transition-colors ${
-                  idx === activeIndex
+                className={`text-[10px] font-medium whitespace-nowrap transition-colors ${
+                  idx === safeIdx
                     ? 'text-[#F8FAFC]'
-                    : day.isToday
+                    : bucket.isCurrent
                     ? 'text-[#34D399]'
                     : 'text-[#64748B]'
                 }`}
               >
-                {day.label}
+                {bucket.label}
               </button>
             ))}
           </div>

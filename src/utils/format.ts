@@ -187,3 +187,98 @@ export function extractSnippetPlaceholders(content: string): string[] {
   return result;
 }
 
+/** Calculates current consecutive work-day streak based on logged sessions */
+export function computeWorkStreak(sessions: SessionLog[]): number {
+  if (sessions.length === 0) return 0;
+  const daysSet = new Set<string>();
+  for (const s of sessions) {
+    const d = new Date(s.endedAt);
+    if (!Number.isNaN(d.getTime()) && s.activeSeconds > 0) {
+      daysSet.add(localDateKey(d));
+    }
+  }
+  if (daysSet.size === 0) return 0;
+
+  const cursor = new Date();
+  cursor.setHours(12, 0, 0, 0);
+  // Allow streak to stay alive if user hasn't logged yet today but worked yesterday
+  if (!daysSet.has(localDateKey(cursor))) {
+    cursor.setDate(cursor.getDate() - 1);
+    if (!daysSet.has(localDateKey(cursor))) return 0;
+  }
+
+  let streak = 0;
+  while (daysSet.has(localDateKey(cursor))) {
+    streak += 1;
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  return streak;
+}
+
+export interface ForecastBucket {
+  id: 'ready' | 'this-week' | 'next-week' | 'later';
+  label: string;
+  rangeLabel: string;
+  usd: number;
+  netKes: number;
+  count: number;
+  platforms: string[];
+}
+
+export function computeWeeklyCashflowForecast(
+  sessions: SessionLog[],
+  platformHoldMap: Map<string, { holdDays?: number; feePercent?: number }>,
+  fxRate: number,
+  deductFees: boolean,
+  defaultFeePercent: number
+): ForecastBucket[] {
+  const now = new Date();
+  now.setHours(0, 0, 0, 0);
+  const buckets: ForecastBucket[] = [
+    { id: 'ready', label: 'Ready / Overdue', rangeLabel: 'Now', usd: 0, netKes: 0, count: 0, platforms: [] },
+    { id: 'this-week', label: 'Next 7 days', rangeLabel: 'Days 1–7', usd: 0, netKes: 0, count: 0, platforms: [] },
+    { id: 'next-week', label: 'Week 2', rangeLabel: 'Days 8–14', usd: 0, netKes: 0, count: 0, platforms: [] },
+    { id: 'later', label: 'Later', rangeLabel: '15+ days', usd: 0, netKes: 0, count: 0, platforms: [] },
+  ];
+
+  const platSets = [new Set<string>(), new Set<string>(), new Set<string>(), new Set<string>()];
+
+  for (const s of sessions) {
+    if (s.payoutStatus === 'paid') continue;
+    const meta = platformHoldMap.get(s.platform.toLowerCase());
+    const holdDays = meta?.holdDays ?? 7;
+    const feePct = meta?.feePercent ?? s.feePercentAtLog ?? defaultFeePercent;
+    const eta = new Date(s.endedAt);
+    if (Number.isNaN(eta.getTime())) continue;
+    eta.setHours(0, 0, 0, 0);
+    eta.setDate(eta.getDate() + holdDays);
+
+    const diffDays = Math.floor((eta.getTime() - now.getTime()) / 86400_000);
+    const idx = diffDays <= 0 ? 0 : diffDays <= 7 ? 1 : diffDays <= 14 ? 2 : 3;
+    const netKes = usdToKes(s.earnedUsd, fxRate, deductFees, feePct);
+    buckets[idx].usd += s.earnedUsd;
+    buckets[idx].netKes += netKes;
+    buckets[idx].count += 1;
+    platSets[idx].add(s.platform);
+  }
+
+  return buckets.map((b, i) => ({
+    ...b,
+    platforms: Array.from(platSets[i]),
+  }));
+}
+
+export function getTargetDateCue(targetDate?: string): { label: string; tone: 'overdue' | 'soon' | 'normal' } | null {
+  if (!targetDate) return null;
+  const target = new Date(`${targetDate}T12:00:00`);
+  if (Number.isNaN(target.getTime())) return null;
+  const today = new Date();
+  today.setHours(12, 0, 0, 0);
+  const diffDays = Math.round((target.getTime() - today.getTime()) / 86400_000);
+  if (diffDays < 0) return { label: `Overdue ${Math.abs(diffDays)}d`, tone: 'overdue' };
+  if (diffDays === 0) return { label: 'Due today', tone: 'soon' };
+  if (diffDays <= 7) return { label: `Due in ${diffDays}d`, tone: 'soon' };
+  return { label: `Target ${targetDate}`, tone: 'normal' };
+}
+
+

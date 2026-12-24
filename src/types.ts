@@ -124,6 +124,7 @@ export interface SessionLog {
   startedAt: string; // ISO
   endedAt: string; // ISO
   updatedAt?: string; // ISO
+  deletedAt?: string; // ISO tombstone for cross-device delete sync
 }
 
 export interface SnippetItem {
@@ -135,6 +136,7 @@ export interface SnippetItem {
   pinned?: boolean;
   copyCount: number;
   updatedAt: string; // ISO
+  deletedAt?: string;
 }
 
 export interface PlatformItem {
@@ -148,6 +150,7 @@ export interface PlatformItem {
   holdDays?: number;
   notes: string;
   updatedAt: string; // ISO
+  deletedAt?: string;
 }
 
 export interface SkillItem {
@@ -160,6 +163,7 @@ export interface SkillItem {
   resourceUrl?: string;
   notes: string;
   updatedAt?: string; // ISO
+  deletedAt?: string;
 }
 
 export interface ExpenseItem {
@@ -171,6 +175,7 @@ export interface ExpenseItem {
   recurring: boolean;
   note: string;
   updatedAt: string; // ISO
+  deletedAt?: string;
 }
 
 export interface ChecklistItem {
@@ -179,6 +184,45 @@ export interface ChecklistItem {
   done: boolean;
   dateKey: string; // YYYY-MM-DD
   updatedAt?: string; // ISO
+  deletedAt?: string;
+}
+
+export type InvoiceStatus = 'draft' | 'sent' | 'paid';
+
+export const INVOICE_STATUSES: InvoiceStatus[] = ['draft', 'sent', 'paid'];
+
+export const INVOICE_STATUS_LABEL: Record<InvoiceStatus, string> = {
+  draft: 'Draft',
+  sent: 'Sent',
+  paid: 'Paid',
+};
+
+export interface InvoiceLineItem {
+  id: string;
+  description: string;
+  quantity: number;
+  rateUsd: number;
+}
+
+export interface SavedInvoice {
+  id: string;
+  invoiceNumber: string;
+  clientName: string;
+  platform: string;
+  issuedDate: string; // YYYY-MM-DD
+  dueDate: string; // YYYY-MM-DD
+  status: InvoiceStatus;
+  paidAt?: string;
+  sessionIds: string[];
+  customLines: InvoiceLineItem[];
+  subtotalUsd: number;
+  feePercent: number;
+  taxPercent: number;
+  totalUsd: number;
+  fxRateAtIssue: number;
+  notes: string;
+  updatedAt: string; // ISO
+  deletedAt?: string;
 }
 
 export interface AppSettings {
@@ -216,6 +260,9 @@ export interface ActiveTimerState {
   activeStartedAtMs: number | null; // Date.now() when running
   accumulatedIdleMs: number;
   idleStartedAtMs: number | null; // Date.now() when paused
+  pomodoroEnabled?: boolean;
+  pomodoroMinutes?: number;
+  pomodoroBreakMinutes?: number;
 }
 
 export interface GigHubState {
@@ -227,5 +274,6 @@ export interface GigHubState {
   skills: SkillItem[];
   expenses: ExpenseItem[];
   checklist: ChecklistItem[];
+  invoices: SavedInvoice[];
   timer: ActiveTimerState;
 }

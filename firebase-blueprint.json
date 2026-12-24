@@ -62,7 +62,8 @@
         "startedAt": { "type": "string", "maxLength": 64 },
         "endedAt": { "type": "string", "maxLength": 64 },
         "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "deletedAt": { "type": "string", "maxLength": 64 }
       },
       "required": [
         "ownerId",
@@ -97,7 +98,8 @@
         "pinned": { "type": "boolean" },
         "copyCount": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "deletedAt": { "type": "string", "maxLength": 64 }
       },
       "required": [
         "ownerId",
@@ -126,7 +128,8 @@
         "holdDays": { "type": "number" },
         "notes": { "type": "string", "maxLength": 500 },
         "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "deletedAt": { "type": "string", "maxLength": 64 }
       },
       "required": [
         "ownerId",
@@ -154,7 +157,8 @@
         "resourceUrl": { "type": "string", "maxLength": 400 },
         "notes": { "type": "string", "maxLength": 500 },
         "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "deletedAt": { "type": "string", "maxLength": 64 }
       },
       "required": [
         "ownerId",
@@ -180,7 +184,8 @@
         "recurring": { "type": "boolean" },
         "note": { "type": "string", "maxLength": 400 },
         "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "deletedAt": { "type": "string", "maxLength": 64 }
       },
       "required": [
         "ownerId",
@@ -204,13 +209,59 @@
         "done": { "type": "boolean" },
         "dateKey": { "type": "string", "maxLength": 32 },
         "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "deletedAt": { "type": "string", "maxLength": 64 }
       },
       "required": [
         "ownerId",
         "text",
         "done",
         "dateKey",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedInvoice": {
+      "title": "SavedInvoice",
+      "description": "Saved client invoice with line items, fee/tax percentages, due date, and payment status.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "invoiceNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "platform": { "type": "string", "maxLength": 80 },
+        "issuedDate": { "type": "string", "maxLength": 32 },
+        "dueDate": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["draft", "sent", "paid"] },
+        "paidAt": { "type": "string", "maxLength": 64 },
+        "sessionIds": { "type": "array" },
+        "customLines": { "type": "array" },
+        "subtotalUsd": { "type": "number" },
+        "feePercent": { "type": "number" },
+        "taxPercent": { "type": "number" },
+        "totalUsd": { "type": "number" },
+        "fxRateAtIssue": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "deletedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "ownerId",
+        "invoiceNumber",
+        "clientName",
+        "platform",
+        "issuedDate",
+        "dueDate",
+        "status",
+        "sessionIds",
+        "customLines",
+        "subtotalUsd",
+        "feePercent",
+        "taxPercent",
+        "totalUsd",
+        "fxRateAtIssue",
+        "notes",
         "createdAt",
         "updatedAt"
       ]
@@ -244,6 +295,10 @@
     "/users/{userId}/checklist/{itemId}": {
       "schema": { "$ref": "#/entities/ChecklistItem" },
       "description": "Private per-user daily shift checklist items."
+    },
+    "/users/{userId}/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/SavedInvoice" },
+      "description": "Private per-user saved client invoices and payment status."
     }
   }
 }

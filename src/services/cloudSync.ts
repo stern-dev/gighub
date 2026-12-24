@@ -1,16 +1,18 @@
 import {
   collection,
-  deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
-  limit,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
   writeBatch,
+  type DocumentData,
+  type QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import { signInWithPopup, signOut } from 'firebase/auth';
 import {
@@ -25,7 +27,9 @@ import type {
   ChecklistItem,
   ExpenseItem,
   GigHubState,
+  InvoiceLineItem,
   PlatformItem,
+  SavedInvoice,
   SessionLog,
   SkillItem,
   SnippetItem,
@@ -57,7 +61,12 @@ function safeDocId(id: string): string {
 }
 
 function timestampToIso(val: unknown): string {
-  if (val && typeof val === 'object' && 'toDate' in val && typeof (val as { toDate: () => Date }).toDate === 'function') {
+  if (
+    val &&
+    typeof val === 'object' &&
+    'toDate' in val &&
+    typeof (val as { toDate: () => Date }).toDate === 'function'
+  ) {
     return (val as { toDate: () => Date }).toDate().toISOString();
   }
   if (typeof val === 'string' && !Number.isNaN(Date.parse(val))) {
@@ -100,6 +109,18 @@ function buildSettingsPayload(uid: string, settings: AppSettings) {
   return base;
 }
 
+function applyTombstone(
+  payload: Record<string, unknown>,
+  deletedAt: string | undefined,
+  includeCreatedAt: boolean
+) {
+  if (deletedAt) {
+    payload.deletedAt = clampStr(deletedAt, 64);
+  } else if (!includeCreatedAt) {
+    payload.deletedAt = deleteField();
+  }
+}
+
 function buildSessionPayload(uid: string, s: SessionLog, includeCreatedAt: boolean) {
   const payload: Record<string, unknown> = {
     ownerId: uid,
@@ -119,12 +140,10 @@ function buildSessionPayload(uid: string, s: SessionLog, includeCreatedAt: boole
     endedAt: clampStr(s.endedAt, 64),
     updatedAt: serverTimestamp(),
   };
-  if (s.paidAt) {
-    payload.paidAt = clampStr(s.paidAt, 64);
-  }
-  if (includeCreatedAt) {
-    payload.createdAt = serverTimestamp();
-  }
+  if (s.paidAt) payload.paidAt = clampStr(s.paidAt, 64);
+  else if (!includeCreatedAt) payload.paidAt = deleteField();
+  applyTombstone(payload, s.deletedAt, includeCreatedAt);
+  if (includeCreatedAt) payload.createdAt = serverTimestamp();
   return payload;
 }
 
@@ -143,9 +162,8 @@ function buildSnippetPayload(uid: string, sn: SnippetItem, includeCreatedAt: boo
     copyCount: Math.round(clampNum(sn.copyCount, 0, 10000000, 0)),
     updatedAt: serverTimestamp(),
   };
-  if (includeCreatedAt) {
-    payload.createdAt = serverTimestamp();
-  }
+  applyTombstone(payload, sn.deletedAt, includeCreatedAt);
+  if (includeCreatedAt) payload.createdAt = serverTimestamp();
   return payload;
 }
 
@@ -166,9 +184,8 @@ function buildPlatformPayload(uid: string, p: PlatformItem, includeCreatedAt: bo
   if (typeof p.holdDays === 'number' && Number.isFinite(p.holdDays)) {
     payload.holdDays = Math.round(clampNum(p.holdDays, 0, 365, 0));
   }
-  if (includeCreatedAt) {
-    payload.createdAt = serverTimestamp();
-  }
+  applyTombstone(payload, p.deletedAt, includeCreatedAt);
+  if (includeCreatedAt) payload.createdAt = serverTimestamp();
   return payload;
 }
 
@@ -183,7 +200,10 @@ function buildSkillPayload(uid: string, sk: SkillItem, includeCreatedAt: boolean
     updatedAt: serverTimestamp(),
   };
   if (sk.targetDate) payload.targetDate = clampStr(sk.targetDate, 32);
+  else if (!includeCreatedAt) payload.targetDate = deleteField();
   if (sk.resourceUrl) payload.resourceUrl = clampStr(sk.resourceUrl, 400);
+  else if (!includeCreatedAt) payload.resourceUrl = deleteField();
+  applyTombstone(payload, sk.deletedAt, includeCreatedAt);
   if (includeCreatedAt) payload.createdAt = serverTimestamp();
   return payload;
 }
@@ -199,6 +219,7 @@ function buildExpensePayload(uid: string, e: ExpenseItem, includeCreatedAt: bool
     note: clampStr(e.note, 400),
     updatedAt: serverTimestamp(),
   };
+  applyTombstone(payload, e.deletedAt, includeCreatedAt);
   if (includeCreatedAt) payload.createdAt = serverTimestamp();
   return payload;
 }
@@ -211,8 +232,168 @@ function buildChecklistPayload(uid: string, c: ChecklistItem, includeCreatedAt: 
     dateKey: clampStr(c.dateKey || new Date().toISOString().slice(0, 10), 32),
     updatedAt: serverTimestamp(),
   };
+  applyTombstone(payload, c.deletedAt, includeCreatedAt);
   if (includeCreatedAt) payload.createdAt = serverTimestamp();
   return payload;
+}
+
+function buildInvoicePayload(uid: string, inv: SavedInvoice, includeCreatedAt: boolean) {
+  const cleanSessionIds = (inv.sessionIds || []).map((id) => clampStr(id, 128)).slice(0, 200);
+  const cleanCustomLines: InvoiceLineItem[] = (inv.customLines || [])
+    .slice(0, 50)
+    .map((line) => ({
+      id: clampStr(line.id, 64),
+      description: clampStr(line.description, 160),
+      quantity: clampNum(line.quantity, 0, 100000, 1),
+      rateUsd: clampNum(line.rateUsd, 0, 1000000, 0),
+    }));
+  const payload: Record<string, unknown> = {
+    ownerId: uid,
+    invoiceNumber: clampStr(inv.invoiceNumber || 'GH-1001', 40),
+    clientName: clampStr(inv.clientName || 'Client', 140),
+    platform: clampStr(inv.platform || 'All', 80),
+    issuedDate: clampStr(inv.issuedDate || new Date().toISOString().slice(0, 10), 32),
+    dueDate: clampStr(inv.dueDate || new Date().toISOString().slice(0, 10), 32),
+    status: inv.status || 'draft',
+    sessionIds: cleanSessionIds,
+    customLines: cleanCustomLines,
+    subtotalUsd: clampNum(inv.subtotalUsd, 0, 10000000, 0),
+    feePercent: clampNum(inv.feePercent, 0, 99, 0),
+    taxPercent: clampNum(inv.taxPercent, 0, 80, 0),
+    totalUsd: clampNum(inv.totalUsd, 0, 10000000, 0),
+    fxRateAtIssue: clampNum(inv.fxRateAtIssue, 0.01, 10000, 129),
+    notes: clampStr(inv.notes, 600),
+    updatedAt: serverTimestamp(),
+  };
+  if (inv.paidAt) payload.paidAt = clampStr(inv.paidAt, 64);
+  else if (!includeCreatedAt) payload.paidAt = deleteField();
+  applyTombstone(payload, inv.deletedAt, includeCreatedAt);
+  if (includeCreatedAt) payload.createdAt = serverTimestamp();
+  return payload;
+}
+
+// Doc deserializers
+function mapSessionDoc(d: QueryDocumentSnapshot<DocumentData>): SessionLog {
+  const x = d.data();
+  return {
+    id: d.id,
+    platform: String(x.platform ?? 'Custom'),
+    taskType: x.taskType,
+    payMode: x.payMode,
+    rateUsd: Number(x.rateUsd ?? 0),
+    taskCount: Number(x.taskCount ?? 1),
+    activeSeconds: Number(x.activeSeconds ?? 0),
+    idleSeconds: Number(x.idleSeconds ?? 0),
+    earnedUsd: Number(x.earnedUsd ?? 0),
+    fxRateAtLog: Number(x.fxRateAtLog ?? 129),
+    feePercentAtLog: Number(x.feePercentAtLog ?? 3.5),
+    payoutStatus: x.payoutStatus ?? 'pending',
+    ...(x.paidAt ? { paidAt: String(x.paidAt) } : {}),
+    ...(x.deletedAt ? { deletedAt: String(x.deletedAt) } : {}),
+    note: String(x.note ?? ''),
+    startedAt: String(x.startedAt ?? new Date().toISOString()),
+    endedAt: String(x.endedAt ?? new Date().toISOString()),
+    updatedAt: timestampToIso(x.updatedAt),
+  };
+}
+
+function mapSnippetDoc(d: QueryDocumentSnapshot<DocumentData>): SnippetItem {
+  const x = d.data();
+  return {
+    id: d.id,
+    title: String(x.title ?? ''),
+    category: x.category,
+    tags: Array.isArray(x.tags) ? x.tags.map(String) : [],
+    content: String(x.content ?? ''),
+    pinned: Boolean(x.pinned),
+    copyCount: Number(x.copyCount ?? 0),
+    ...(x.deletedAt ? { deletedAt: String(x.deletedAt) } : {}),
+    updatedAt: timestampToIso(x.updatedAt),
+  };
+}
+
+function mapPlatformDoc(d: QueryDocumentSnapshot<DocumentData>): PlatformItem {
+  const x = d.data();
+  return {
+    id: d.id,
+    name: String(x.name ?? ''),
+    status: x.status,
+    portalUrl: String(x.portalUrl ?? ''),
+    defaultRateUsd: Number(x.defaultRateUsd ?? 0),
+    payoutSchedule: String(x.payoutSchedule ?? ''),
+    ...(typeof x.feePercent === 'number' ? { feePercent: x.feePercent } : {}),
+    ...(typeof x.holdDays === 'number' ? { holdDays: x.holdDays } : {}),
+    notes: String(x.notes ?? ''),
+    ...(x.deletedAt ? { deletedAt: String(x.deletedAt) } : {}),
+    updatedAt: timestampToIso(x.updatedAt),
+  };
+}
+
+function mapSkillDoc(d: QueryDocumentSnapshot<DocumentData>): SkillItem {
+  const x = d.data();
+  return {
+    id: d.id,
+    title: String(x.title ?? ''),
+    track: x.track,
+    priority: x.priority,
+    completed: Boolean(x.completed),
+    ...(x.targetDate ? { targetDate: String(x.targetDate) } : {}),
+    ...(x.resourceUrl ? { resourceUrl: String(x.resourceUrl) } : {}),
+    notes: String(x.notes ?? ''),
+    ...(x.deletedAt ? { deletedAt: String(x.deletedAt) } : {}),
+    updatedAt: timestampToIso(x.updatedAt),
+  };
+}
+
+function mapExpenseDoc(d: QueryDocumentSnapshot<DocumentData>): ExpenseItem {
+  const x = d.data();
+  return {
+    id: d.id,
+    title: String(x.title ?? ''),
+    category: x.category,
+    amountKes: Number(x.amountKes ?? 0),
+    date: String(x.date ?? new Date().toISOString().slice(0, 10)),
+    recurring: Boolean(x.recurring),
+    note: String(x.note ?? ''),
+    ...(x.deletedAt ? { deletedAt: String(x.deletedAt) } : {}),
+    updatedAt: timestampToIso(x.updatedAt),
+  };
+}
+
+function mapChecklistDoc(d: QueryDocumentSnapshot<DocumentData>): ChecklistItem {
+  const x = d.data();
+  return {
+    id: d.id,
+    text: String(x.text ?? ''),
+    done: Boolean(x.done),
+    dateKey: String(x.dateKey ?? new Date().toISOString().slice(0, 10)),
+    ...(x.deletedAt ? { deletedAt: String(x.deletedAt) } : {}),
+    updatedAt: timestampToIso(x.updatedAt),
+  };
+}
+
+function mapInvoiceDoc(d: QueryDocumentSnapshot<DocumentData>): SavedInvoice {
+  const x = d.data();
+  return {
+    id: d.id,
+    invoiceNumber: String(x.invoiceNumber ?? 'GH-1001'),
+    clientName: String(x.clientName ?? 'Client'),
+    platform: String(x.platform ?? 'All'),
+    issuedDate: String(x.issuedDate ?? new Date().toISOString().slice(0, 10)),
+    dueDate: String(x.dueDate ?? new Date().toISOString().slice(0, 10)),
+    status: x.status === 'paid' || x.status === 'sent' ? x.status : 'draft',
+    ...(x.paidAt ? { paidAt: String(x.paidAt) } : {}),
+    sessionIds: Array.isArray(x.sessionIds) ? x.sessionIds.map(String) : [],
+    customLines: Array.isArray(x.customLines) ? (x.customLines as InvoiceLineItem[]) : [],
+    subtotalUsd: Number(x.subtotalUsd ?? 0),
+    feePercent: Number(x.feePercent ?? 0),
+    taxPercent: Number(x.taxPercent ?? 0),
+    totalUsd: Number(x.totalUsd ?? 0),
+    fxRateAtIssue: Number(x.fxRateAtIssue ?? 129),
+    notes: String(x.notes ?? ''),
+    ...(x.deletedAt ? { deletedAt: String(x.deletedAt) } : {}),
+    updatedAt: timestampToIso(x.updatedAt),
+  };
 }
 
 export interface CloudWorkspaceSnapshot {
@@ -224,12 +405,12 @@ export interface CloudWorkspaceSnapshot {
   skills: SkillItem[];
   expenses: ExpenseItem[];
   checklist: ChecklistItem[];
+  invoices: SavedInvoice[];
 }
 
 export async function pullCloudWorkspace(uid: string): Promise<CloudWorkspaceSnapshot> {
   const basePath = `users/${uid}`;
   try {
-    const settingsRef = doc(db, `${basePath}/settings`, 'main');
     const [
       settingsSnap,
       sessionsSnap,
@@ -238,109 +419,25 @@ export async function pullCloudWorkspace(uid: string): Promise<CloudWorkspaceSna
       skillsSnap,
       expensesSnap,
       checklistSnap,
+      invoicesSnap,
     ] = await Promise.all([
-      getDoc(settingsRef),
-      getDocs(query(collection(db, `${basePath}/sessions`), where('ownerId', '==', uid), limit(250))),
-      getDocs(query(collection(db, `${basePath}/snippets`), where('ownerId', '==', uid), limit(150))),
-      getDocs(query(collection(db, `${basePath}/platforms`), where('ownerId', '==', uid), limit(100))),
-      getDocs(query(collection(db, `${basePath}/skills`), where('ownerId', '==', uid), limit(150))),
-      getDocs(query(collection(db, `${basePath}/expenses`), where('ownerId', '==', uid), limit(200))),
-      getDocs(query(collection(db, `${basePath}/checklist`), where('ownerId', '==', uid), limit(120))),
+      getDoc(doc(db, `${basePath}/settings`, 'main')),
+      getDocs(query(collection(db, `${basePath}/sessions`), where('ownerId', '==', uid))),
+      getDocs(query(collection(db, `${basePath}/snippets`), where('ownerId', '==', uid))),
+      getDocs(query(collection(db, `${basePath}/platforms`), where('ownerId', '==', uid))),
+      getDocs(query(collection(db, `${basePath}/skills`), where('ownerId', '==', uid))),
+      getDocs(query(collection(db, `${basePath}/expenses`), where('ownerId', '==', uid))),
+      getDocs(query(collection(db, `${basePath}/checklist`), where('ownerId', '==', uid))),
+      getDocs(query(collection(db, `${basePath}/invoices`), where('ownerId', '==', uid))),
     ]);
 
-    const sessions: SessionLog[] = sessionsSnap.docs.map((d) => {
-      const x = d.data();
-      return {
-        id: d.id,
-        platform: String(x.platform ?? 'Custom'),
-        taskType: x.taskType,
-        payMode: x.payMode,
-        rateUsd: Number(x.rateUsd ?? 0),
-        taskCount: Number(x.taskCount ?? 1),
-        activeSeconds: Number(x.activeSeconds ?? 0),
-        idleSeconds: Number(x.idleSeconds ?? 0),
-        earnedUsd: Number(x.earnedUsd ?? 0),
-        fxRateAtLog: Number(x.fxRateAtLog ?? 129),
-        feePercentAtLog: Number(x.feePercentAtLog ?? 3.5),
-        payoutStatus: x.payoutStatus ?? 'pending',
-        ...(x.paidAt ? { paidAt: String(x.paidAt) } : {}),
-        note: String(x.note ?? ''),
-        startedAt: String(x.startedAt ?? new Date().toISOString()),
-        endedAt: String(x.endedAt ?? new Date().toISOString()),
-        updatedAt: timestampToIso(x.updatedAt),
-      };
-    });
-
-    const snippets: SnippetItem[] = snippetsSnap.docs.map((d) => {
-      const x = d.data();
-      return {
-        id: d.id,
-        title: String(x.title ?? ''),
-        category: x.category,
-        tags: Array.isArray(x.tags) ? x.tags.map(String) : [],
-        content: String(x.content ?? ''),
-        pinned: Boolean(x.pinned),
-        copyCount: Number(x.copyCount ?? 0),
-        updatedAt: timestampToIso(x.updatedAt),
-      };
-    });
-
-    const platforms: PlatformItem[] = platformsSnap.docs.map((d) => {
-      const x = d.data();
-      return {
-        id: d.id,
-        name: String(x.name ?? ''),
-        status: x.status,
-        portalUrl: String(x.portalUrl ?? ''),
-        defaultRateUsd: Number(x.defaultRateUsd ?? 0),
-        payoutSchedule: String(x.payoutSchedule ?? ''),
-        ...(typeof x.feePercent === 'number' ? { feePercent: x.feePercent } : {}),
-        ...(typeof x.holdDays === 'number' ? { holdDays: x.holdDays } : {}),
-        notes: String(x.notes ?? ''),
-        updatedAt: timestampToIso(x.updatedAt),
-      };
-    });
-
-    const skills: SkillItem[] = skillsSnap.docs.map((d) => {
-      const x = d.data();
-      return {
-        id: d.id,
-        title: String(x.title ?? ''),
-        track: x.track,
-        priority: x.priority,
-        completed: Boolean(x.completed),
-        ...(x.targetDate ? { targetDate: String(x.targetDate) } : {}),
-        ...(x.resourceUrl ? { resourceUrl: String(x.resourceUrl) } : {}),
-        notes: String(x.notes ?? ''),
-        updatedAt: timestampToIso(x.updatedAt),
-      };
-    });
-
-    const expenses: ExpenseItem[] = expensesSnap.docs.map((d) => {
-      const x = d.data();
-      return {
-        id: d.id,
-        title: String(x.title ?? ''),
-        category: x.category,
-        amountKes: Number(x.amountKes ?? 0),
-        date: String(x.date ?? new Date().toISOString().slice(0, 10)),
-        recurring: Boolean(x.recurring),
-        note: String(x.note ?? ''),
-        updatedAt: timestampToIso(x.updatedAt),
-      };
-    });
-
-    const checklist: ChecklistItem[] = checklistSnap.docs.map((d) => {
-      const x = d.data();
-      return {
-        id: d.id,
-        text: String(x.text ?? ''),
-        done: Boolean(x.done),
-        dateKey: String(x.dateKey ?? new Date().toISOString().slice(0, 10)),
-        updatedAt: timestampToIso(x.updatedAt),
-      };
-    });
-
+    const sessions = sessionsSnap.docs.map(mapSessionDoc);
+    const snippets = snippetsSnap.docs.map(mapSnippetDoc);
+    const platforms = platformsSnap.docs.map(mapPlatformDoc);
+    const skills = skillsSnap.docs.map(mapSkillDoc);
+    const expenses = expensesSnap.docs.map(mapExpenseDoc);
+    const checklist = checklistSnap.docs.map(mapChecklistDoc);
+    const invoices = invoicesSnap.docs.map(mapInvoiceDoc);
     const settings = settingsSnap.exists()
       ? (settingsSnap.data() as Partial<AppSettings>)
       : null;
@@ -352,7 +449,8 @@ export async function pullCloudWorkspace(uid: string): Promise<CloudWorkspaceSna
         platforms.length > 0 ||
         skills.length > 0 ||
         expenses.length > 0 ||
-        checklist.length > 0
+        checklist.length > 0 ||
+        invoices.length > 0
     );
 
     return {
@@ -364,14 +462,15 @@ export async function pullCloudWorkspace(uid: string): Promise<CloudWorkspaceSna
       skills,
       expenses,
       checklist,
+      invoices,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, basePath);
   }
 }
 
-/** Merges remote records with local unsynced records using updatedAt LWW without clobbering local-only items */
-function mergeById<T extends { id: string; updatedAt?: string }>(
+/** Merges remote records with local records using updatedAt LWW, honoring deletedAt tombstones */
+export function mergeById<T extends { id: string; updatedAt?: string; deletedAt?: string }>(
   local: T[],
   remote: T[],
   fallbackSort?: (a: T, b: T) => number
@@ -385,10 +484,16 @@ function mergeById<T extends { id: string; updatedAt?: string }>(
     if (!loc) {
       map.set(rem.id, rem);
     } else {
-      const locTs = loc.updatedAt ? Date.parse(loc.updatedAt) : 0;
-      const remTs = rem.updatedAt ? Date.parse(rem.updatedAt) : 0;
+      const locTs = Math.max(
+        loc.updatedAt ? Date.parse(loc.updatedAt) : 0,
+        loc.deletedAt ? Date.parse(loc.deletedAt) : 0
+      );
+      const remTs = Math.max(
+        rem.updatedAt ? Date.parse(rem.updatedAt) : 0,
+        rem.deletedAt ? Date.parse(rem.deletedAt) : 0
+      );
       if (remTs >= locTs) {
-        map.set(rem.id, { ...loc, ...rem });
+        map.set(rem.id, rem);
       }
     }
   }
@@ -476,56 +581,152 @@ export function mergeCloudAndLocalWorkspace(
       b.date.localeCompare(a.date)
     ),
     checklist: mergeById(local.checklist, remote.checklist),
+    invoices: mergeById(local.invoices, remote.invoices, (a, b) =>
+      b.issuedDate.localeCompare(a.issuedDate)
+    ),
   };
 }
 
-export async function pushFullWorkspace(uid: string, state: GigHubState): Promise<void> {
+/** Live multi-device Firestore listeners across all collections */
+export function subscribeToCloudWorkspace(
+  uid: string,
+  callbacks: {
+    onSettings: (settings: Partial<AppSettings>) => void;
+    onSessions: (sessions: SessionLog[]) => void;
+    onSnippets: (snippets: SnippetItem[]) => void;
+    onPlatforms: (platforms: PlatformItem[]) => void;
+    onSkills: (skills: SkillItem[]) => void;
+    onExpenses: (expenses: ExpenseItem[]) => void;
+    onChecklist: (checklist: ChecklistItem[]) => void;
+    onInvoices: (invoices: SavedInvoice[]) => void;
+    onError: (err: unknown) => void;
+  }
+): () => void {
   const basePath = `users/${uid}`;
-  try {
-    const batch = writeBatch(db);
-    batch.set(
+  const unsubs = [
+    onSnapshot(
       doc(db, `${basePath}/settings`, 'main'),
-      buildSettingsPayload(uid, state.settings)
-    );
+      (snap) => {
+        if (snap.exists() && !snap.metadata.hasPendingWrites) {
+          callbacks.onSettings(snap.data() as Partial<AppSettings>);
+        }
+      },
+      callbacks.onError
+    ),
+    onSnapshot(
+      query(collection(db, `${basePath}/sessions`), where('ownerId', '==', uid)),
+      (snap) => {
+        if (!snap.metadata.hasPendingWrites) {
+          callbacks.onSessions(snap.docs.map(mapSessionDoc));
+        }
+      },
+      callbacks.onError
+    ),
+    onSnapshot(
+      query(collection(db, `${basePath}/snippets`), where('ownerId', '==', uid)),
+      (snap) => {
+        if (!snap.metadata.hasPendingWrites) {
+          callbacks.onSnippets(snap.docs.map(mapSnippetDoc));
+        }
+      },
+      callbacks.onError
+    ),
+    onSnapshot(
+      query(collection(db, `${basePath}/platforms`), where('ownerId', '==', uid)),
+      (snap) => {
+        if (!snap.metadata.hasPendingWrites) {
+          callbacks.onPlatforms(snap.docs.map(mapPlatformDoc));
+        }
+      },
+      callbacks.onError
+    ),
+    onSnapshot(
+      query(collection(db, `${basePath}/skills`), where('ownerId', '==', uid)),
+      (snap) => {
+        if (!snap.metadata.hasPendingWrites) {
+          callbacks.onSkills(snap.docs.map(mapSkillDoc));
+        }
+      },
+      callbacks.onError
+    ),
+    onSnapshot(
+      query(collection(db, `${basePath}/expenses`), where('ownerId', '==', uid)),
+      (snap) => {
+        if (!snap.metadata.hasPendingWrites) {
+          callbacks.onExpenses(snap.docs.map(mapExpenseDoc));
+        }
+      },
+      callbacks.onError
+    ),
+    onSnapshot(
+      query(collection(db, `${basePath}/checklist`), where('ownerId', '==', uid)),
+      (snap) => {
+        if (!snap.metadata.hasPendingWrites) {
+          callbacks.onChecklist(snap.docs.map(mapChecklistDoc));
+        }
+      },
+      callbacks.onError
+    ),
+    onSnapshot(
+      query(collection(db, `${basePath}/invoices`), where('ownerId', '==', uid)),
+      (snap) => {
+        if (!snap.metadata.hasPendingWrites) {
+          callbacks.onInvoices(snap.docs.map(mapInvoiceDoc));
+        }
+      },
+      callbacks.onError
+    ),
+  ];
 
-    // Bounded to stay comfortably within Firestore 500-op batch limits
-    for (const s of state.sessions.slice(0, 120)) {
-      batch.set(
-        doc(db, `${basePath}/sessions`, safeDocId(s.id)),
-        buildSessionPayload(uid, s, true)
-      );
+  return () => {
+    for (const unsub of unsubs) unsub();
+  };
+}
+
+/** Chunked full push with NO item cap (safely stays under Firestore 500-op batch ceiling) */
+export async function pushFullWorkspace(uid: string, state: GigHubState): Promise<number> {
+  const basePath = `users/${uid}`;
+  const ops: { col: string; id: string; data: Record<string, unknown> }[] = [
+    {
+      col: `${basePath}/settings`,
+      id: 'main',
+      data: buildSettingsPayload(uid, state.settings),
+    },
+  ];
+
+  for (const s of state.sessions) {
+    ops.push({ col: `${basePath}/sessions`, id: safeDocId(s.id), data: buildSessionPayload(uid, s, true) });
+  }
+  for (const sn of state.snippets) {
+    ops.push({ col: `${basePath}/snippets`, id: safeDocId(sn.id), data: buildSnippetPayload(uid, sn, true) });
+  }
+  for (const p of state.platforms) {
+    ops.push({ col: `${basePath}/platforms`, id: safeDocId(p.id), data: buildPlatformPayload(uid, p, true) });
+  }
+  for (const sk of state.skills) {
+    ops.push({ col: `${basePath}/skills`, id: safeDocId(sk.id), data: buildSkillPayload(uid, sk, true) });
+  }
+  for (const ex of state.expenses) {
+    ops.push({ col: `${basePath}/expenses`, id: safeDocId(ex.id), data: buildExpensePayload(uid, ex, true) });
+  }
+  for (const chk of state.checklist) {
+    ops.push({ col: `${basePath}/checklist`, id: safeDocId(chk.id), data: buildChecklistPayload(uid, chk, true) });
+  }
+  for (const inv of state.invoices) {
+    ops.push({ col: `${basePath}/invoices`, id: safeDocId(inv.id), data: buildInvoicePayload(uid, inv, true) });
+  }
+
+  try {
+    const CHUNK_SIZE = 350;
+    for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      const slice = ops.slice(i, i + CHUNK_SIZE);
+      for (const op of slice) {
+        batch.set(doc(db, op.col, op.id), op.data);
+      }
+      await batch.commit();
     }
-    for (const sn of state.snippets.slice(0, 70)) {
-      batch.set(
-        doc(db, `${basePath}/snippets`, safeDocId(sn.id)),
-        buildSnippetPayload(uid, sn, true)
-      );
-    }
-    for (const p of state.platforms.slice(0, 50)) {
-      batch.set(
-        doc(db, `${basePath}/platforms`, safeDocId(p.id)),
-        buildPlatformPayload(uid, p, true)
-      );
-    }
-    for (const sk of state.skills.slice(0, 70)) {
-      batch.set(
-        doc(db, `${basePath}/skills`, safeDocId(sk.id)),
-        buildSkillPayload(uid, sk, true)
-      );
-    }
-    for (const ex of state.expenses.slice(0, 80)) {
-      batch.set(
-        doc(db, `${basePath}/expenses`, safeDocId(ex.id)),
-        buildExpensePayload(uid, ex, true)
-      );
-    }
-    for (const chk of state.checklist.slice(0, 60)) {
-      batch.set(
-        doc(db, `${basePath}/checklist`, safeDocId(chk.id)),
-        buildChecklistPayload(uid, chk, true)
-      );
-    }
-    await batch.commit();
+    return ops.length;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, basePath);
   }
@@ -547,8 +748,6 @@ async function safeUpsert(
     try {
       await updateDoc(ref, buildFn(false));
     } catch (updateErr) {
-      // If the user edited a local-only or seed item before pushing to cloud,
-      // gracefully create it instead of failing with not-found.
       if (isNotFoundError(updateErr)) {
         await setDoc(ref, buildFn(true));
       } else {
@@ -557,6 +756,32 @@ async function safeUpsert(
     }
   } catch (error) {
     handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, fullPath);
+  }
+}
+
+async function safeTombstone(
+  colPath: string,
+  docId: string,
+  deletedAtIso: string,
+  buildCreateFallback: () => Record<string, unknown>
+): Promise<void> {
+  const ref = doc(db, colPath, docId);
+  const fullPath = `${colPath}/${docId}`;
+  try {
+    try {
+      await updateDoc(ref, {
+        deletedAt: clampStr(deletedAtIso, 64),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      if (isNotFoundError(err)) {
+        await setDoc(ref, buildCreateFallback());
+      } else {
+        throw err;
+      }
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, fullPath);
   }
 }
 
@@ -574,15 +799,10 @@ export async function upsertSessionDoc(uid: string, s: SessionLog, isNew: boolea
     buildSessionPayload(uid, s, inc)
   );
 }
-
-export async function removeSessionDoc(uid: string, id: string): Promise<void> {
-  const docId = safeDocId(id);
-  const path = `users/${uid}/sessions/${docId}`;
-  try {
-    await deleteDoc(doc(db, `users/${uid}/sessions`, docId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+export async function removeSessionDoc(uid: string, s: SessionLog, deletedAtIso: string): Promise<void> {
+  await safeTombstone(`users/${uid}/sessions`, safeDocId(s.id), deletedAtIso, () =>
+    buildSessionPayload(uid, { ...s, deletedAt: deletedAtIso }, true)
+  );
 }
 
 export async function upsertSnippetDoc(uid: string, sn: SnippetItem, isNew: boolean): Promise<void> {
@@ -590,15 +810,10 @@ export async function upsertSnippetDoc(uid: string, sn: SnippetItem, isNew: bool
     buildSnippetPayload(uid, sn, inc)
   );
 }
-
-export async function removeSnippetDoc(uid: string, id: string): Promise<void> {
-  const docId = safeDocId(id);
-  const path = `users/${uid}/snippets/${docId}`;
-  try {
-    await deleteDoc(doc(db, `users/${uid}/snippets`, docId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+export async function removeSnippetDoc(uid: string, sn: SnippetItem, deletedAtIso: string): Promise<void> {
+  await safeTombstone(`users/${uid}/snippets`, safeDocId(sn.id), deletedAtIso, () =>
+    buildSnippetPayload(uid, { ...sn, deletedAt: deletedAtIso }, true)
+  );
 }
 
 export async function upsertPlatformDoc(uid: string, p: PlatformItem, isNew: boolean): Promise<void> {
@@ -606,15 +821,10 @@ export async function upsertPlatformDoc(uid: string, p: PlatformItem, isNew: boo
     buildPlatformPayload(uid, p, inc)
   );
 }
-
-export async function removePlatformDoc(uid: string, id: string): Promise<void> {
-  const docId = safeDocId(id);
-  const path = `users/${uid}/platforms/${docId}`;
-  try {
-    await deleteDoc(doc(db, `users/${uid}/platforms`, docId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+export async function removePlatformDoc(uid: string, p: PlatformItem, deletedAtIso: string): Promise<void> {
+  await safeTombstone(`users/${uid}/platforms`, safeDocId(p.id), deletedAtIso, () =>
+    buildPlatformPayload(uid, { ...p, deletedAt: deletedAtIso }, true)
+  );
 }
 
 export async function upsertSkillDoc(uid: string, sk: SkillItem, isNew: boolean): Promise<void> {
@@ -622,15 +832,10 @@ export async function upsertSkillDoc(uid: string, sk: SkillItem, isNew: boolean)
     buildSkillPayload(uid, sk, inc)
   );
 }
-
-export async function removeSkillDoc(uid: string, id: string): Promise<void> {
-  const docId = safeDocId(id);
-  const path = `users/${uid}/skills/${docId}`;
-  try {
-    await deleteDoc(doc(db, `users/${uid}/skills`, docId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+export async function removeSkillDoc(uid: string, sk: SkillItem, deletedAtIso: string): Promise<void> {
+  await safeTombstone(`users/${uid}/skills`, safeDocId(sk.id), deletedAtIso, () =>
+    buildSkillPayload(uid, { ...sk, deletedAt: deletedAtIso }, true)
+  );
 }
 
 export async function upsertExpenseDoc(uid: string, ex: ExpenseItem, isNew: boolean): Promise<void> {
@@ -638,33 +843,30 @@ export async function upsertExpenseDoc(uid: string, ex: ExpenseItem, isNew: bool
     buildExpensePayload(uid, ex, inc)
   );
 }
-
-export async function removeExpenseDoc(uid: string, id: string): Promise<void> {
-  const docId = safeDocId(id);
-  const path = `users/${uid}/expenses/${docId}`;
-  try {
-    await deleteDoc(doc(db, `users/${uid}/expenses`, docId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+export async function removeExpenseDoc(uid: string, ex: ExpenseItem, deletedAtIso: string): Promise<void> {
+  await safeTombstone(`users/${uid}/expenses`, safeDocId(ex.id), deletedAtIso, () =>
+    buildExpensePayload(uid, { ...ex, deletedAt: deletedAtIso }, true)
+  );
 }
 
-export async function upsertChecklistDoc(
-  uid: string,
-  item: ChecklistItem,
-  isNew: boolean
-): Promise<void> {
+export async function upsertChecklistDoc(uid: string, item: ChecklistItem, isNew: boolean): Promise<void> {
   await safeUpsert(`users/${uid}/checklist`, safeDocId(item.id), isNew, (inc) =>
     buildChecklistPayload(uid, item, inc)
   );
 }
+export async function removeChecklistDoc(uid: string, item: ChecklistItem, deletedAtIso: string): Promise<void> {
+  await safeTombstone(`users/${uid}/checklist`, safeDocId(item.id), deletedAtIso, () =>
+    buildChecklistPayload(uid, { ...item, deletedAt: deletedAtIso }, true)
+  );
+}
 
-export async function removeChecklistDoc(uid: string, id: string): Promise<void> {
-  const docId = safeDocId(id);
-  const path = `users/${uid}/checklist/${docId}`;
-  try {
-    await deleteDoc(doc(db, `users/${uid}/checklist`, docId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+export async function upsertInvoiceDoc(uid: string, inv: SavedInvoice, isNew: boolean): Promise<void> {
+  await safeUpsert(`users/${uid}/invoices`, safeDocId(inv.id), isNew, (inc) =>
+    buildInvoicePayload(uid, inv, inc)
+  );
+}
+export async function removeInvoiceDoc(uid: string, inv: SavedInvoice, deletedAtIso: string): Promise<void> {
+  await safeTombstone(`users/${uid}/invoices`, safeDocId(inv.id), deletedAtIso, () =>
+    buildInvoicePayload(uid, { ...inv, deletedAt: deletedAtIso }, true)
+  );
 }

@@ -24,6 +24,7 @@ import {
 } from '../types';
 import {
   computeExpectedPayoutDate,
+  computeWeeklyCashflowForecast,
   formatDurationCompact,
   formatKes,
   formatShortDate,
@@ -188,6 +189,7 @@ interface LogsViewProps {
   onExportCsv: () => void;
   onExportExpensesCsv: () => void;
   onOpenInvoice: () => void;
+  invoiceCount?: number;
 }
 
 export function LogsView({
@@ -207,6 +209,7 @@ export function LogsView({
   onExportCsv,
   onExportExpensesCsv,
   onOpenInvoice,
+  invoiceCount = 0,
 }: LogsViewProps) {
   const [range, setRange] = useState<'today' | '7d' | '30d' | 'all'>('30d');
   const [platformFilter, setPlatformFilter] = useState('All');
@@ -378,6 +381,19 @@ export function LogsView({
     taskTypeRoi[0]?.netHourlyUsd ?? 0
   );
 
+  const cashflowForecast = useMemo(
+    () =>
+      computeWeeklyCashflowForecast(
+        sessions,
+        platformMeta,
+        settings.usdToKes,
+        settings.deductFees,
+        settings.feePercent
+      ),
+    [sessions, platformMeta, settings.usdToKes, settings.deductFees, settings.feePercent]
+  );
+  const totalUnpaidForecastUsd = cashflowForecast.reduce((sum, b) => sum + b.usd, 0);
+
   const handleAddManual = (e: React.FormEvent) => {
     e.preventDefault();
     const rate = Math.max(0, parseFloat(mRate) || 0);
@@ -505,11 +521,10 @@ export function LogsView({
           <button
             type="button"
             onClick={onOpenInvoice}
-            disabled={sessions.length === 0}
-            className="btn-press inline-flex h-10 items-center gap-2 rounded-lg border border-white/[0.12] bg-white/[0.05] px-3.5 text-sm font-medium text-[#F8FAFC] hover:bg-white/[0.1] disabled:opacity-40 whitespace-nowrap shrink-0"
+            className="btn-press inline-flex h-10 items-center gap-2 rounded-lg border border-white/[0.12] bg-white/[0.05] px-3.5 text-sm font-medium text-[#F8FAFC] hover:bg-white/[0.1] whitespace-nowrap shrink-0"
           >
             <FileText className="h-4 w-4 text-[#34D399]" aria-hidden="true" />
-            Invoice
+            {invoiceCount > 0 ? `Invoices · ${invoiceCount}` : 'Invoices'}
           </button>
           <button
             type="button"
@@ -630,6 +645,59 @@ export function LogsView({
           </div>
         </div>
       </div>
+
+      {/* Upcoming Payout Cashflow Forecast */}
+      {totalUnpaidForecastUsd > 0 && (
+        <section
+          aria-label="Upcoming payout cashflow forecast"
+          className="glass-panel rounded-xl overflow-hidden"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-5 border-b border-white/[0.08]">
+            <h2 className="text-sm font-semibold text-[#F8FAFC]">
+              Upcoming Payout Forecast
+            </h2>
+            <span className="font-mono text-xs text-[#94A3B8] tabular-nums">
+              Estimated from platform hold periods
+            </span>
+          </div>
+          <div className="grid grid-cols-2 lg:grid-cols-4">
+            {cashflowForecast.map((bucket, idx) => (
+              <div
+                key={bucket.id}
+                className={`p-3.5 sm:p-4 border-white/[0.08] ${
+                  idx % 2 === 0 ? 'border-r' : ''
+                } ${idx < 2 ? 'border-b lg:border-b-0' : ''} ${
+                  idx === 1 ? 'lg:border-r' : ''
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span
+                    className={
+                      bucket.id === 'ready' && bucket.usd > 0
+                        ? 'text-[#34D399] font-medium'
+                        : 'text-[#94A3B8]'
+                    }
+                  >
+                    {bucket.label}
+                  </span>
+                  <span className="font-mono text-[#64748B]">{bucket.rangeLabel}</span>
+                </div>
+                <div className="mt-1 font-mono text-base font-semibold text-[#F8FAFC] tabular-nums">
+                  {formatUsd(bucket.usd)}
+                </div>
+                <div className="font-mono text-[11px] text-[#34D399]/90 tabular-nums">
+                  {formatKes(bucket.netKes)}
+                </div>
+                <div className="mt-1 text-[11px] text-[#64748B] truncate">
+                  {bucket.count === 0
+                    ? 'No pending payouts'
+                    : `${bucket.count} ${bucket.count === 1 ? 'log' : 'logs'} · ${bucket.platforms.join(', ')}`}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Best-Paying Platform & Task-Type ROI Ranking */}
       {(platformRoi.length > 0 || taskTypeRoi.length > 0) && (

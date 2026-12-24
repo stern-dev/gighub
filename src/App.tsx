@@ -15,8 +15,10 @@ import type {
   ChecklistItem,
   ExpenseItem,
   GigHubState,
+  InvoiceStatus,
   PayoutStatus,
   PlatformItem,
+  SavedInvoice,
   SessionLog,
   SkillItem,
   SnippetItem,
@@ -44,20 +46,24 @@ import { playGentleChime } from './utils/sound';
 import { createSeedState } from './data/seedData';
 import { auth } from './lib/firebase';
 import {
+  mergeById,
   mergeCloudAndLocalWorkspace,
   pullCloudWorkspace,
   pushFullWorkspace,
   removeChecklistDoc,
   removeExpenseDoc,
+  removeInvoiceDoc,
   removePlatformDoc,
   removeSessionDoc,
   removeSkillDoc,
   removeSnippetDoc,
   signInWithGoogle,
   signOutFromCloud,
+  subscribeToCloudWorkspace,
   syncSettingsDoc,
   upsertChecklistDoc,
   upsertExpenseDoc,
+  upsertInvoiceDoc,
   upsertPlatformDoc,
   upsertSessionDoc,
   upsertSkillDoc,
@@ -107,17 +113,19 @@ export default function App() {
   // Optional Firebase Auth / Cloud Sync state
   const [user, setUser] = useState<User | null>(null);
   const [cloudStatus, setCloudStatus] = useState<'idle' | 'syncing' | 'error'>('idle');
+  const [liveConnected, setLiveConnected] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
 
   const snippetSearchRef = useRef<HTMLInputElement | null>(null);
   const stateRef = useRef(state);
   stateRef.current = state;
 
-  // Track reminder thresholds so each fires once per snooze/reset
+  // Track reminder & sprint thresholds so each fires once per cycle/snooze
   const breakFiredRef = useRef(false);
   const breakSnoozeUntilRef = useRef(0);
   const idleFiredRef = useRef(false);
   const idleSnoozeUntilRef = useRef(0);
+  const lastSprintCycleRef = useRef(0);
 
   // Debounced settings sync ref
   const settingsSyncTimerRef = useRef<number | null>(null);
@@ -186,9 +194,18 @@ export default function App() {
           pushToast('Cloud workspace is empty yet', 'info', {
             label: 'Upload Local',
             onClick: () => {
-              void runCloudTask((targetUid) =>
-                pushFullWorkspace(targetUid, stateRef.current)
-              ).then(() => pushToast('Local workspace uploaded to cloud', 'success'));
+              void (async () => {
+                setCloudStatus('syncing');
+                try {
+                  const count = await pushFullWorkspace(uid, stateRef.current);
+                  setLastSyncedAt(new Date().toISOString());
+                  setCloudStatus('idle');
+                  pushToast(`Uploaded ${count} records to cloud`, 'success');
+                } catch {
+                  setCloudStatus('error');
+                  pushToast('Upload failed — check connection', 'warning');
+                }
+              })();
             },
           });
         }
@@ -198,7 +215,7 @@ export default function App() {
         pushToast('Cloud sync failed — working locally', 'warning');
       }
     },
-    [pushToast, runCloudTask]
+    [pushToast]
   );
 
   // Auto-merge fresh cloud changes whenever the device reconnects online
@@ -220,10 +237,104 @@ export default function App() {
       } else if (!nextUser) {
         skipInitialPullUidRef.current = null;
         setCloudStatus('idle');
+        setLiveConnected(false);
       }
     });
     return unsubscribe;
   }, [pullFromCloud]);
+
+  // Live real-time cross-device Firestore listeners when signed in
+  useEffect(() => {
+    if (!user) {
+      setLiveConnected(false);
+      return;
+    }
+    const touch = () => {
+      setLiveConnected(true);
+      setLastSyncedAt(new Date().toISOString());
+    };
+    const unsubscribe = subscribeToCloudWorkspace(user.uid, {
+      onSettings: (remoteSettings) => {
+        touch();
+        setState((prev) => ({
+          ...prev,
+          settings: {
+            ...prev.settings,
+            ...remoteSettings,
+            nextInvoiceSeq: Math.max(
+              prev.settings.nextInvoiceSeq,
+              typeof remoteSettings.nextInvoiceSeq === 'number'
+                ? remoteSettings.nextInvoiceSeq
+                : prev.settings.nextInvoiceSeq
+            ),
+          },
+        }));
+      },
+      onSessions: (remote) => {
+        touch();
+        setState((prev) => ({
+          ...prev,
+          sessions: mergeById(prev.sessions, remote, (a, b) =>
+            b.endedAt.localeCompare(a.endedAt)
+          ),
+        }));
+      },
+      onSnippets: (remote) => {
+        touch();
+        setState((prev) => ({
+          ...prev,
+          snippets: mergeById(prev.snippets, remote),
+        }));
+      },
+      onPlatforms: (remote) => {
+        touch();
+        setState((prev) => ({
+          ...prev,
+          platforms: mergeById(prev.platforms, remote),
+        }));
+      },
+      onSkills: (remote) => {
+        touch();
+        setState((prev) => ({
+          ...prev,
+          skills: mergeById(prev.skills, remote),
+        }));
+      },
+      onExpenses: (remote) => {
+        touch();
+        setState((prev) => ({
+          ...prev,
+          expenses: mergeById(prev.expenses, remote, (a, b) =>
+            b.date.localeCompare(a.date)
+          ),
+        }));
+      },
+      onChecklist: (remote) => {
+        touch();
+        setState((prev) => ({
+          ...prev,
+          checklist: mergeById(prev.checklist, remote),
+        }));
+      },
+      onInvoices: (remote) => {
+        touch();
+        setState((prev) => ({
+          ...prev,
+          invoices: mergeById(prev.invoices, remote, (a, b) =>
+            b.issuedDate.localeCompare(a.issuedDate)
+          ),
+        }));
+      },
+      onError: () => {
+        setLiveConnected(false);
+        setCloudStatus('error');
+      },
+    });
+    return () => {
+      unsubscribe();
+      setLiveConnected(false);
+    };
+  }, [user]);
 
   // Debounced cloud sync for settings changes when signed in
   const scheduleSettingsSync = useCallback(
@@ -334,6 +445,21 @@ export default function App() {
       });
     }
 
+    // Optional Pomodoro sprint completion cue
+    if (state.timer.pomodoroEnabled && state.timer.status === 'running') {
+      const workMins = state.timer.pomodoroMinutes ?? 25;
+      const breakMins = state.timer.pomodoroBreakMinutes ?? 5;
+      const completedCycles = Math.floor(activeSeconds / Math.max(60, workMins * 60));
+      if (completedCycles > lastSprintCycleRef.current) {
+        lastSprintCycleRef.current = completedCycles;
+        if (state.settings.soundAlerts) playGentleChime();
+        pushToast(
+          `Sprint #${completedCycles} complete — take a ${breakMins}m break`,
+          'success'
+        );
+      }
+    }
+
     if (state.timer.status === 'running') {
       idleFiredRef.current = false;
     } else if (state.timer.status === 'idle') {
@@ -341,12 +467,16 @@ export default function App() {
       idleFiredRef.current = false;
       breakSnoozeUntilRef.current = 0;
       idleSnoozeUntilRef.current = 0;
+      lastSprintCycleRef.current = 0;
     }
   }, [
     nowMs,
     activeSeconds,
     state.timer.status,
     state.timer.idleStartedAtMs,
+    state.timer.pomodoroEnabled,
+    state.timer.pomodoroMinutes,
+    state.timer.pomodoroBreakMinutes,
     state.settings.breakReminderMinutes,
     state.settings.idleNudgeMinutes,
     state.settings.soundAlerts,
@@ -458,7 +588,7 @@ export default function App() {
   const handleResetTimer = useCallback(() => {
     setState((prev) => ({
       ...prev,
-      timer: createIdleTimer(prev.timer.platform, prev.timer.rateUsd),
+      timer: createIdleTimer(prev.timer.platform, prev.timer.rateUsd, prev.timer),
     }));
     pushToast('Timer reset', 'info');
   }, [pushToast]);
@@ -522,7 +652,7 @@ export default function App() {
     setState((prev) => ({
       ...prev,
       sessions: [entry, ...prev.sessions],
-      timer: createIdleTimer(t.platform, t.rateUsd),
+      timer: createIdleTimer(t.platform, t.rateUsd, t),
     }));
     void runCloudTask((uid) => upsertSessionDoc(uid, entry, true));
 
@@ -532,11 +662,14 @@ export default function App() {
       {
         label: 'Undo',
         onClick: () => {
+          const ts = new Date().toISOString();
           setState((curr) => ({
             ...curr,
-            sessions: curr.sessions.filter((s) => s.id !== entry.id),
+            sessions: curr.sessions.map((s) =>
+              s.id === entry.id ? { ...s, deletedAt: ts, updatedAt: ts } : s
+            ),
           }));
-          void runCloudTask((uid) => removeSessionDoc(uid, entry.id));
+          void runCloudTask((uid) => removeSessionDoc(uid, entry, ts));
         },
       }
     );
@@ -609,25 +742,32 @@ export default function App() {
 
   const handleDeleteSession = useCallback(
     (id: string) => {
-      const removed = state.sessions.find((s) => s.id === id);
+      const removed = stateRef.current.sessions.find((s) => s.id === id && !s.deletedAt);
       if (!removed) return;
+      const deletedAt = new Date().toISOString();
+      const tombstoned = { ...removed, deletedAt, updatedAt: deletedAt };
       setState((prev) => ({
         ...prev,
-        sessions: prev.sessions.filter((s) => s.id !== id),
+        sessions: prev.sessions.map((s) => (s.id === id ? tombstoned : s)),
       }));
-      void runCloudTask((uid) => removeSessionDoc(uid, id));
+      void runCloudTask((uid) => removeSessionDoc(uid, removed, deletedAt));
       pushToast(`Removed ${removed.platform} session`, 'info', {
         label: 'Undo',
         onClick: () => {
+          const restored: SessionLog = {
+            ...removed,
+            deletedAt: undefined,
+            updatedAt: new Date().toISOString(),
+          };
           setState((curr) => ({
             ...curr,
-            sessions: [removed, ...curr.sessions],
+            sessions: curr.sessions.map((s) => (s.id === id ? restored : s)),
           }));
-          void runCloudTask((uid) => upsertSessionDoc(uid, removed, true));
+          void runCloudTask((uid) => upsertSessionDoc(uid, restored, false));
         },
       });
     },
-    [state.sessions, pushToast, runCloudTask]
+    [pushToast, runCloudTask]
   );
 
   const handleAddManualSession = useCallback(
@@ -699,22 +839,33 @@ export default function App() {
 
   const handleDeleteSnippet = useCallback(
     (id: string) => {
-      const removed = state.snippets.find((s) => s.id === id);
+      const removed = stateRef.current.snippets.find((s) => s.id === id && !s.deletedAt);
       if (!removed) return;
+      const deletedAt = new Date().toISOString();
       setState((prev) => ({
         ...prev,
-        snippets: prev.snippets.filter((s) => s.id !== id),
+        snippets: prev.snippets.map((s) =>
+          s.id === id ? { ...s, deletedAt, updatedAt: deletedAt } : s
+        ),
       }));
-      void runCloudTask((uid) => removeSnippetDoc(uid, id));
+      void runCloudTask((uid) => removeSnippetDoc(uid, removed, deletedAt));
       pushToast(`Deleted "${removed.title}"`, 'info', {
         label: 'Undo',
         onClick: () => {
-          setState((curr) => ({ ...curr, snippets: [removed, ...curr.snippets] }));
-          void runCloudTask((uid) => upsertSnippetDoc(uid, removed, true));
+          const restored: SnippetItem = {
+            ...removed,
+            deletedAt: undefined,
+            updatedAt: new Date().toISOString(),
+          };
+          setState((curr) => ({
+            ...curr,
+            snippets: curr.snippets.map((s) => (s.id === id ? restored : s)),
+          }));
+          void runCloudTask((uid) => upsertSnippetDoc(uid, restored, false));
         },
       });
     },
-    [state.snippets, pushToast, runCloudTask]
+    [pushToast, runCloudTask]
   );
 
   const handleAddPlatform = useCallback(
@@ -739,25 +890,33 @@ export default function App() {
 
   const handleDeletePlatform = useCallback(
     (id: string) => {
-      const removed = state.platforms.find((p) => p.id === id);
+      const removed = stateRef.current.platforms.find((p) => p.id === id && !p.deletedAt);
       if (!removed) return;
+      const deletedAt = new Date().toISOString();
       setState((prev) => ({
         ...prev,
-        platforms: prev.platforms.filter((p) => p.id !== id),
+        platforms: prev.platforms.map((p) =>
+          p.id === id ? { ...p, deletedAt, updatedAt: deletedAt } : p
+        ),
       }));
-      void runCloudTask((uid) => removePlatformDoc(uid, id));
+      void runCloudTask((uid) => removePlatformDoc(uid, removed, deletedAt));
       pushToast(`Removed ${removed.name}`, 'info', {
         label: 'Undo',
         onClick: () => {
+          const restored: PlatformItem = {
+            ...removed,
+            deletedAt: undefined,
+            updatedAt: new Date().toISOString(),
+          };
           setState((curr) => ({
             ...curr,
-            platforms: [removed, ...curr.platforms],
+            platforms: curr.platforms.map((p) => (p.id === id ? restored : p)),
           }));
-          void runCloudTask((uid) => upsertPlatformDoc(uid, removed, true));
+          void runCloudTask((uid) => upsertPlatformDoc(uid, restored, false));
         },
       });
     },
-    [state.platforms, pushToast, runCloudTask]
+    [pushToast, runCloudTask]
   );
 
   const handleStartShiftFromPlatform = useCallback(
@@ -817,24 +976,48 @@ export default function App() {
     [pushToast, runCloudTask]
   );
 
-  const handleDeleteSkill = useCallback(
-    (id: string) => {
-      const removed = state.skills.find((s) => s.id === id);
-      if (!removed) return;
+  const handleUpdateSkill = useCallback(
+    (item: SkillItem) => {
+      const stamped = { ...item, updatedAt: new Date().toISOString() };
       setState((prev) => ({
         ...prev,
-        skills: prev.skills.filter((s) => s.id !== id),
+        skills: prev.skills.map((s) => (s.id === stamped.id ? stamped : s)),
       }));
-      void runCloudTask((uid) => removeSkillDoc(uid, id));
+      void runCloudTask((uid) => upsertSkillDoc(uid, stamped, false));
+      pushToast('Milestone updated', 'success');
+    },
+    [pushToast, runCloudTask]
+  );
+
+  const handleDeleteSkill = useCallback(
+    (id: string) => {
+      const removed = stateRef.current.skills.find((s) => s.id === id && !s.deletedAt);
+      if (!removed) return;
+      const deletedAt = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        skills: prev.skills.map((s) =>
+          s.id === id ? { ...s, deletedAt, updatedAt: deletedAt } : s
+        ),
+      }));
+      void runCloudTask((uid) => removeSkillDoc(uid, removed, deletedAt));
       pushToast('Milestone removed', 'info', {
         label: 'Undo',
         onClick: () => {
-          setState((curr) => ({ ...curr, skills: [removed, ...curr.skills] }));
-          void runCloudTask((uid) => upsertSkillDoc(uid, removed, true));
+          const restored: SkillItem = {
+            ...removed,
+            deletedAt: undefined,
+            updatedAt: new Date().toISOString(),
+          };
+          setState((curr) => ({
+            ...curr,
+            skills: curr.skills.map((s) => (s.id === id ? restored : s)),
+          }));
+          void runCloudTask((uid) => upsertSkillDoc(uid, restored, false));
         },
       });
     },
-    [state.skills, pushToast, runCloudTask]
+    [pushToast, runCloudTask]
   );
 
   const handleAddExpense = useCallback(
@@ -860,22 +1043,33 @@ export default function App() {
 
   const handleDeleteExpense = useCallback(
     (id: string) => {
-      const removed = state.expenses.find((x) => x.id === id);
+      const removed = stateRef.current.expenses.find((x) => x.id === id && !x.deletedAt);
       if (!removed) return;
+      const deletedAt = new Date().toISOString();
       setState((prev) => ({
         ...prev,
-        expenses: prev.expenses.filter((x) => x.id !== id),
+        expenses: prev.expenses.map((x) =>
+          x.id === id ? { ...x, deletedAt, updatedAt: deletedAt } : x
+        ),
       }));
-      void runCloudTask((uid) => removeExpenseDoc(uid, id));
+      void runCloudTask((uid) => removeExpenseDoc(uid, removed, deletedAt));
       pushToast(`Removed ${removed.title}`, 'info', {
         label: 'Undo',
         onClick: () => {
-          setState((curr) => ({ ...curr, expenses: [removed, ...curr.expenses] }));
-          void runCloudTask((uid) => upsertExpenseDoc(uid, removed, true));
+          const restored: ExpenseItem = {
+            ...removed,
+            deletedAt: undefined,
+            updatedAt: new Date().toISOString(),
+          };
+          setState((curr) => ({
+            ...curr,
+            expenses: curr.expenses.map((x) => (x.id === id ? restored : x)),
+          }));
+          void runCloudTask((uid) => upsertExpenseDoc(uid, restored, false));
         },
       });
     },
-    [state.expenses, pushToast, runCloudTask]
+    [pushToast, runCloudTask]
   );
 
   const handleAddChecklist = useCallback(
@@ -902,13 +1096,113 @@ export default function App() {
 
   const handleDeleteChecklist = useCallback(
     (id: string) => {
+      const removed = stateRef.current.checklist.find((c) => c.id === id && !c.deletedAt);
+      if (!removed) return;
+      const deletedAt = new Date().toISOString();
       setState((prev) => ({
         ...prev,
-        checklist: prev.checklist.filter((c) => c.id !== id),
+        checklist: prev.checklist.map((c) =>
+          c.id === id ? { ...c, deletedAt, updatedAt: deletedAt } : c
+        ),
       }));
-      void runCloudTask((uid) => removeChecklistDoc(uid, id));
+      void runCloudTask((uid) => removeChecklistDoc(uid, removed, deletedAt));
     },
     [runCloudTask]
+  );
+
+  const handleSaveInvoice = useCallback(
+    (invoice: SavedInvoice, isNew: boolean) => {
+      setState((prev) => ({
+        ...prev,
+        invoices: isNew
+          ? [invoice, ...prev.invoices]
+          : prev.invoices.map((inv) => (inv.id === invoice.id ? invoice : inv)),
+      }));
+      void runCloudTask((uid) => upsertInvoiceDoc(uid, invoice, isNew));
+      pushToast(
+        isNew ? `Saved ${invoice.invoiceNumber}` : `Updated ${invoice.invoiceNumber}`,
+        'success'
+      );
+    },
+    [pushToast, runCloudTask]
+  );
+
+  const handleUpdateInvoiceStatus = useCallback(
+    (id: string, status: InvoiceStatus, markSessionsPaid = false) => {
+      const target = stateRef.current.invoices.find((inv) => inv.id === id);
+      if (!target) return;
+      const nowIso = new Date().toISOString();
+      const updatedInv: SavedInvoice = {
+        ...target,
+        status,
+        paidAt: status === 'paid' ? nowIso : undefined,
+        updatedAt: nowIso,
+      };
+      const updatedSessions: SessionLog[] = [];
+      setState((prev) => ({
+        ...prev,
+        invoices: prev.invoices.map((inv) => (inv.id === id ? updatedInv : inv)),
+        sessions: markSessionsPaid
+          ? prev.sessions.map((s) => {
+              if (target.sessionIds.includes(s.id) && s.payoutStatus !== 'paid') {
+                const us: SessionLog = {
+                  ...s,
+                  payoutStatus: 'paid',
+                  paidAt: nowIso,
+                  updatedAt: nowIso,
+                };
+                updatedSessions.push(us);
+                return us;
+              }
+              return s;
+            })
+          : prev.sessions,
+      }));
+      void runCloudTask(async (uid) => {
+        await upsertInvoiceDoc(uid, updatedInv, false);
+        if (updatedSessions.length > 0) {
+          await Promise.all(updatedSessions.map((us) => upsertSessionDoc(uid, us, false)));
+        }
+      });
+      pushToast(
+        markSessionsPaid && updatedSessions.length > 0
+          ? `${target.invoiceNumber} marked Paid (+${updatedSessions.length} session(s))`
+          : `${target.invoiceNumber} set to ${status}`,
+        'success'
+      );
+    },
+    [pushToast, runCloudTask]
+  );
+
+  const handleDeleteInvoice = useCallback(
+    (id: string) => {
+      const removed = stateRef.current.invoices.find((inv) => inv.id === id && !inv.deletedAt);
+      if (!removed) return;
+      const deletedAt = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        invoices: prev.invoices.map((inv) =>
+          inv.id === id ? { ...inv, deletedAt, updatedAt: deletedAt } : inv
+        ),
+      }));
+      void runCloudTask((uid) => removeInvoiceDoc(uid, removed, deletedAt));
+      pushToast(`Deleted ${removed.invoiceNumber}`, 'info', {
+        label: 'Undo',
+        onClick: () => {
+          const restored: SavedInvoice = {
+            ...removed,
+            deletedAt: undefined,
+            updatedAt: new Date().toISOString(),
+          };
+          setState((curr) => ({
+            ...curr,
+            invoices: curr.invoices.map((inv) => (inv.id === id ? restored : inv)),
+          }));
+          void runCloudTask((uid) => upsertInvoiceDoc(uid, restored, false));
+        },
+      });
+    },
+    [pushToast, runCloudTask]
   );
 
   const handleSignIn = useCallback(async () => {
@@ -935,12 +1229,12 @@ export default function App() {
   }, [state, pushToast]);
 
   const handleExportCsv = useCallback(() => {
-    const file = exportSessionsCsv(state.sessions);
+    const file = exportSessionsCsv(state.sessions.filter((s) => !s.deletedAt));
     pushToast(`Exported ${file}`, 'success');
   }, [state.sessions, pushToast]);
 
   const handleExportExpensesCsv = useCallback(() => {
-    const file = exportExpensesCsv(state.expenses);
+    const file = exportExpensesCsv(state.expenses.filter((x) => !x.deletedAt));
     pushToast(`Exported ${file}`, 'success');
   }, [state.expenses, pushToast]);
 
@@ -1024,41 +1318,82 @@ export default function App() {
     handleLogSession,
   ]);
 
-  const metrics = useMemo(
-    () => computeTodayWeekMonth(state.sessions),
+  // Non-deleted active slices for UI rendering, KPIs, search, invoices & exports
+  const activeSessions = useMemo(
+    () => state.sessions.filter((s) => !s.deletedAt),
     [state.sessions]
+  );
+  const activeSnippets = useMemo(
+    () => state.snippets.filter((s) => !s.deletedAt),
+    [state.snippets]
+  );
+  const activePlatformItems = useMemo(
+    () => state.platforms.filter((p) => !p.deletedAt),
+    [state.platforms]
+  );
+  const activeSkills = useMemo(
+    () => state.skills.filter((s) => !s.deletedAt),
+    [state.skills]
+  );
+  const activeExpenses = useMemo(
+    () => state.expenses.filter((x) => !x.deletedAt),
+    [state.expenses]
+  );
+  const activeChecklist = useMemo(
+    () => state.checklist.filter((c) => !c.deletedAt),
+    [state.checklist]
+  );
+  const activeInvoices = useMemo(
+    () => state.invoices.filter((inv) => !inv.deletedAt),
+    [state.invoices]
+  );
+  const activeRecordCount =
+    activeSessions.length +
+    activeSnippets.length +
+    activePlatformItems.length +
+    activeSkills.length +
+    activeExpenses.length +
+    activeChecklist.length +
+    activeInvoices.length;
+
+  const metrics = useMemo(
+    () => computeTodayWeekMonth(activeSessions),
+    [activeSessions]
   );
 
   const monthExpensesKes = useMemo(() => {
     const start = getStartOfMonth();
-    return state.expenses.reduce((sum, ex) => {
+    return activeExpenses.reduce((sum, ex) => {
       const d = new Date(`${ex.date}T12:00:00`);
       return !Number.isNaN(d.getTime()) && d >= start ? sum + ex.amountKes : sum;
     }, 0);
-  }, [state.expenses]);
+  }, [activeExpenses]);
 
   const { pendingUsd, paidUsd } = useMemo(() => {
     let pending = 0;
     let paid = 0;
-    for (const s of state.sessions) {
+    for (const s of activeSessions) {
       if (s.payoutStatus === 'paid') paid += s.earnedUsd;
       else pending += s.earnedUsd;
     }
     return { pendingUsd: pending, paidUsd: paid };
-  }, [state.sessions]);
+  }, [activeSessions]);
 
   const platformChoices = useMemo(
-    () => state.platforms.map((p) => p.name),
-    [state.platforms]
+    () => activePlatformItems.map((p) => p.name),
+    [activePlatformItems]
   );
 
   const activePlatforms = useMemo(
-    () => state.platforms.filter((p) => p.status === 'Active').map((p) => p.name),
-    [state.platforms]
+    () =>
+      activePlatformItems
+        .filter((p) => p.status === 'Active')
+        .map((p) => p.name),
+    [activePlatformItems]
   );
 
-  const skillsDone = state.skills.filter((s) => s.completed).length;
-  const skillsTotal = state.skills.length;
+  const skillsDone = activeSkills.filter((s) => s.completed).length;
+  const skillsTotal = activeSkills.length;
   const skillsPct =
     skillsTotal > 0 ? Math.round((skillsDone / skillsTotal) * 100) : 0;
 
@@ -1164,7 +1499,7 @@ export default function App() {
               onToggleFocusMode={() => setFocusMode(false)}
             />
             <QuickSnippetsTray
-              snippets={state.snippets}
+              snippets={activeSnippets}
               onCopy={handleCopySnippet}
               onOpenAll={() => {
                 setFocusMode(false);
@@ -1211,7 +1546,7 @@ export default function App() {
                       onToggleFocusMode={() => setFocusMode(true)}
                     />
                     <RecentSessions
-                      sessions={state.sessions}
+                      sessions={activeSessions}
                       settings={state.settings}
                       onViewAll={() => setView('logs')}
                       onEdit={setEditingSession}
@@ -1221,14 +1556,14 @@ export default function App() {
 
                   <div className="xl:col-span-5 flex flex-col gap-5">
                     <EarningsChart
-                      sessions={state.sessions}
+                      sessions={activeSessions}
                       settings={state.settings}
                       liveEarnedUsd={liveEarnedUsd}
                       liveActiveSeconds={activeSeconds}
                     />
 
                     <DailyChecklistCard
-                      items={state.checklist}
+                      items={activeChecklist}
                       onToggle={handleToggleChecklist}
                       onAdd={handleAddChecklist}
                       onDelete={handleDeleteChecklist}
@@ -1236,7 +1571,7 @@ export default function App() {
                     />
 
                     <QuickSnippetsTray
-                      snippets={state.snippets}
+                      snippets={activeSnippets}
                       onCopy={handleCopySnippet}
                       onOpenAll={() => setView('snippets')}
                     />
@@ -1273,7 +1608,7 @@ export default function App() {
                         <span className="truncate">
                           Next:{' '}
                           <span className="text-[#CBD5E1]">
-                            {state.skills.find((s) => !s.completed)?.title ??
+                            {activeSkills.find((s) => !s.completed)?.title ??
                               'All milestones completed'}
                           </span>
                         </span>
@@ -1295,7 +1630,7 @@ export default function App() {
 
             {view === 'snippets' && (
               <SnippetsView
-                snippets={state.snippets}
+                snippets={activeSnippets}
                 searchInputRef={snippetSearchRef}
                 onCopy={handleCopySnippet}
                 onAdd={handleAddSnippet}
@@ -1306,7 +1641,7 @@ export default function App() {
 
             {view === 'platforms' && (
               <PlatformsView
-                platforms={state.platforms}
+                platforms={activePlatformItems}
                 onAdd={handleAddPlatform}
                 onUpdate={handleUpdatePlatform}
                 onDelete={handleDeletePlatform}
@@ -1316,18 +1651,19 @@ export default function App() {
 
             {view === 'skills' && (
               <SkillsView
-                skills={state.skills}
+                skills={activeSkills}
                 onToggle={handleToggleSkill}
                 onAdd={handleAddSkill}
+                onUpdate={handleUpdateSkill}
                 onDelete={handleDeleteSkill}
               />
             )}
 
             {view === 'logs' && (
               <LogsView
-                sessions={state.sessions}
-                platforms={state.platforms}
-                expenses={state.expenses}
+                sessions={activeSessions}
+                platforms={activePlatformItems}
+                expenses={activeExpenses}
                 settings={state.settings}
                 platformChoices={platformChoices}
                 onAddManual={handleAddManualSession}
@@ -1341,11 +1677,24 @@ export default function App() {
                 onExportCsv={handleExportCsv}
                 onExportExpensesCsv={handleExportExpensesCsv}
                 onOpenInvoice={() => setInvoiceOpen(true)}
+                invoiceCount={activeInvoices.length}
               />
             )}
           </>
         )}
       </main>
+
+      {/* Floating Mobile Search Button */}
+      {!focusMode && (
+        <button
+          type="button"
+          onClick={() => setSearchOpen(true)}
+          aria-label="Search GigHub"
+          className="print:hidden md:hidden fixed right-4 bottom-[4.5rem] z-30 btn-press flex h-11 w-11 items-center justify-center rounded-full border border-[#00A859]/45 bg-[#0E1614]/90 text-[#34D399] shadow-[0_8px_28px_-6px_rgba(0,168,89,0.55)] backdrop-blur-xl"
+        >
+          <Search className="h-4.5 w-4.5" aria-hidden="true" />
+        </button>
+      )}
 
       {/* Mobile Bottom Navigation */}
       {!focusMode && (
@@ -1385,18 +1734,23 @@ export default function App() {
       <InvoiceModal
         open={invoiceOpen}
         onClose={() => setInvoiceOpen(false)}
-        sessions={state.sessions}
+        sessions={activeSessions}
+        platforms={activePlatformItems}
+        invoices={activeInvoices}
         settings={state.settings}
         onUpdateSettings={updateSettings}
+        onSaveInvoice={handleSaveInvoice}
+        onUpdateInvoiceStatus={handleUpdateInvoiceStatus}
+        onDeleteInvoice={handleDeleteInvoice}
         onToast={pushToast}
       />
 
       <EndOfDayModal
         open={wrapOpen}
         onClose={() => setWrapOpen(false)}
-        sessions={state.sessions}
-        expenses={state.expenses}
-        checklist={state.checklist}
+        sessions={activeSessions}
+        expenses={activeExpenses}
+        checklist={activeChecklist}
         settings={state.settings}
         onToast={pushToast}
       />
@@ -1410,11 +1764,11 @@ export default function App() {
       <GlobalSearchModal
         open={searchOpen}
         onClose={() => setSearchOpen(false)}
-        sessions={state.sessions}
-        snippets={state.snippets}
-        platforms={state.platforms}
-        skills={state.skills}
-        expenses={state.expenses}
+        sessions={activeSessions}
+        snippets={activeSnippets}
+        platforms={activePlatformItems}
+        skills={activeSkills}
+        expenses={activeExpenses}
         onNavigate={(v) => {
           setFocusMode(false);
           setView(v);
@@ -1427,8 +1781,10 @@ export default function App() {
         open={dataOpen}
         onClose={() => setDataOpen(false)}
         state={state}
+        activeRecordCount={activeRecordCount}
         user={user}
         cloudStatus={cloudStatus}
+        liveConnected={liveConnected}
         lastSyncedAt={lastSyncedAt}
         syncingFx={syncingFx}
         onSyncFx={handleSyncFx}
@@ -1439,9 +1795,18 @@ export default function App() {
         }}
         onPushLocalToCloud={() => {
           if (!user) return;
-          void runCloudTask((uid) => pushFullWorkspace(uid, stateRef.current)).then(() =>
-            pushToast('Local workspace uploaded to cloud', 'success')
-          );
+          void (async () => {
+            setCloudStatus('syncing');
+            try {
+              const count = await pushFullWorkspace(user.uid, stateRef.current);
+              setLastSyncedAt(new Date().toISOString());
+              setCloudStatus('idle');
+              pushToast(`Uploaded ${count} records to cloud`, 'success');
+            } catch {
+              setCloudStatus('error');
+              pushToast('Upload failed — check connection', 'warning');
+            }
+          })();
         }}
         onUpdateSettings={updateSettings}
         onExportJson={handleExportJson}
@@ -1451,11 +1816,19 @@ export default function App() {
           pushToast('Backup restored', 'success');
         }}
         onClearLogs={() => {
-          const old = stateRef.current.sessions;
-          setState((prev) => ({ ...prev, sessions: [] }));
-          if (user && old.length > 0) {
+          const deletedAt = new Date().toISOString();
+          const toDelete = stateRef.current.sessions.filter((s) => !s.deletedAt);
+          setState((prev) => ({
+            ...prev,
+            sessions: prev.sessions.map((s) =>
+              s.deletedAt ? s : { ...s, deletedAt, updatedAt: deletedAt }
+            ),
+          }));
+          if (user && toDelete.length > 0) {
             void runCloudTask(async (uid) => {
-              await Promise.all(old.map((s) => removeSessionDoc(uid, s.id)));
+              await Promise.all(
+                toDelete.map((s) => removeSessionDoc(uid, s, deletedAt))
+              );
             });
           }
           pushToast('Earnings logs cleared', 'info');

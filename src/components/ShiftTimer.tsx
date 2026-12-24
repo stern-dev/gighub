@@ -9,6 +9,7 @@ import {
   Minus,
   Maximize2,
   Minimize2,
+  Timer,
 } from 'lucide-react';
 import {
   DEFAULT_PLATFORM_OPTIONS,
@@ -90,6 +91,15 @@ export function ShiftTimer({
     new Set([...platformChoices, ...DEFAULT_PLATFORM_OPTIONS])
   );
 
+  const pomoEnabled = Boolean(timer.pomodoroEnabled);
+  const pomoWorkMins = timer.pomodoroMinutes ?? 25;
+  const pomoBreakMins = timer.pomodoroBreakMinutes ?? 5;
+  const pomoCycleSec = Math.max(60, pomoWorkMins * 60);
+  const pomoElapsedSec = activeSeconds % pomoCycleSec;
+  const pomoRemainingSec = pomoCycleSec - pomoElapsedSec;
+  const pomoPct = Math.min(100, (pomoElapsedSec / pomoCycleSec) * 100);
+  const pomoSprintNum = Math.floor(activeSeconds / pomoCycleSec) + 1;
+
   const handleResetClick = () => {
     if (activeSeconds > 15 && !confirmReset) {
       setConfirmReset(true);
@@ -109,12 +119,16 @@ export function ShiftTimer({
   return (
     <section
       aria-label="Active shift and task timer"
-      className="relative glass-panel rounded-xl p-4 sm:p-5 flex flex-col gap-4 overflow-hidden"
+      className={`relative glass-panel rounded-xl p-4 sm:p-5 flex flex-col gap-4 overflow-hidden transition-colors duration-300 ${
+        isRunning ? 'timer-border-pulse' : ''
+      }`}
     >
       {/* Subtle state-reactive warm glow */}
       <div
         aria-hidden="true"
-        className={`pointer-events-none absolute inset-0 transition-opacity duration-500 ${haloStyle}`}
+        className={`pointer-events-none absolute inset-0 transition-opacity duration-500 ${haloStyle} ${
+          isRunning ? 'timer-halo-pulse' : ''
+        }`}
       />
 
       {/* Header row */}
@@ -125,10 +139,10 @@ export function ShiftTimer({
           </h2>
           {isRunning && (
             <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#34D399]">
-              <span
-                className="h-1.5 w-1.5 rounded-full bg-[#10B981] shadow-[0_0_8px_#10B981]"
-                aria-hidden="true"
-              />
+              <span className="relative flex h-2 w-2 items-center justify-center" aria-hidden="true">
+                <span className="tracking-dot-ring absolute inline-flex h-full w-full rounded-full bg-[#34D399]" />
+                <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-[#10B981] shadow-[0_0_8px_#10B981]" />
+              </span>
               Tracking
             </span>
           )}
@@ -226,7 +240,7 @@ export function ShiftTimer({
           <div
             className={`font-mono text-4xl sm:text-5xl font-semibold tracking-tight tabular-nums leading-none transition-colors duration-200 ${
               isRunning
-                ? 'text-[#F8FAFC] drop-shadow-[0_0_24px_rgba(0,168,89,0.28)]'
+                ? 'text-[#F8FAFC] timer-glow-pulse'
                 : isPaused
                 ? 'text-[#F8FAFC] drop-shadow-[0_0_22px_rgba(200,30,50,0.26)]'
                 : 'text-[#F8FAFC]'
@@ -266,6 +280,25 @@ export function ShiftTimer({
               </>
             )}
           </div>
+          {pomoEnabled && (
+            <div className="mt-3 max-w-xs space-y-1">
+              <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-[#CBD5E1]">
+                <span className="inline-flex items-center gap-1 text-[#34D399]">
+                  <Timer className="h-3 w-3" aria-hidden="true" />
+                  Sprint #{pomoSprintNum}
+                </span>
+                <span>
+                  {formatClock(pomoRemainingSec).replace(/^00:/, '')} left · {pomoBreakMins}m break
+                </span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-[#00A859] to-[#34D399] origin-left transition-transform duration-300"
+                  style={{ transform: `scaleX(${pomoPct / 100})` }}
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="flex items-end justify-between sm:justify-end gap-4">
@@ -453,9 +486,39 @@ export function ShiftTimer({
           <span>{confirmReset ? 'Confirm Reset' : 'Reset'}</span>
         </button>
 
-        <span className="hidden xl:inline ml-auto text-xs text-[#64748B]">
-          Space start/pause · L log
-        </span>
+        <div className="flex items-center gap-1.5 ml-auto">
+          <button
+            type="button"
+            onClick={() => onUpdateTimer({ pomodoroEnabled: !pomoEnabled })}
+            className={`btn-press inline-flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium whitespace-nowrap shrink-0 ${
+              pomoEnabled
+                ? 'border-[#00A859]/50 bg-[#00A859]/15 text-[#34D399]'
+                : 'border-white/[0.08] bg-white/[0.03] text-[#94A3B8] hover:text-[#F8FAFC]'
+            }`}
+            title="Toggle optional Pomodoro sprint countdown"
+          >
+            <Timer className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Sprint</span>
+          </button>
+          {pomoEnabled && (
+            <select
+              aria-label="Sprint interval"
+              value={`${pomoWorkMins}/${pomoBreakMins}`}
+              onChange={(e) => {
+                const [w, b] = e.target.value.split('/').map(Number);
+                onUpdateTimer({ pomodoroMinutes: w, pomodoroBreakMinutes: b });
+              }}
+              className="h-9 rounded-lg glass-inset px-2 font-mono text-xs text-[#F8FAFC]"
+            >
+              <option value="25/5">25/5</option>
+              <option value="50/10">50/10</option>
+              <option value="90/15">90/15</option>
+            </select>
+          )}
+          <span className="hidden xl:inline ml-2 text-xs text-[#64748B] whitespace-nowrap">
+            Space · L
+          </span>
+        </div>
       </div>
     </section>
   );
