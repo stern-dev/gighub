@@ -7,6 +7,7 @@ import {
   Pencil,
   Trash2,
   Pin,
+  Sparkles,
   X,
 } from 'lucide-react';
 import {
@@ -129,6 +130,7 @@ interface SnippetsViewProps {
   onAdd: (snippet: SnippetItem) => void;
   onUpdate: (snippet: SnippetItem) => void;
   onDelete: (id: string) => void;
+  onDraftWithAI?: (snippetId?: string) => void;
 }
 
 export function SnippetsView({
@@ -138,6 +140,7 @@ export function SnippetsView({
   onAdd,
   onUpdate,
   onDelete,
+  onDraftWithAI,
 }: SnippetsViewProps) {
   const [category, setCategory] = useState<'All' | SnippetCategory>('All');
   const [query, setQuery] = useState('');
@@ -244,14 +247,26 @@ export function SnippetsView({
             One-click templates, cover letters, and evaluation rubrics.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openNew}
-          className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#00A859] px-4 text-sm font-semibold text-[#F8FAFC] hover:bg-[#10B981] shadow-[0_6px_20px_-8px_rgba(0,168,89,0.55)] transition-colors whitespace-nowrap shrink-0"
-        >
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          New Snippet
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {onDraftWithAI && (
+            <button
+              type="button"
+              onClick={() => onDraftWithAI()}
+              className="btn-press inline-flex h-10 items-center gap-2 rounded-lg border border-[#00A859]/45 bg-[#00A859]/12 px-3.5 text-sm font-medium text-[#34D399] hover:bg-[#00A859]/22 whitespace-nowrap shrink-0"
+            >
+              <Sparkles className="h-4 w-4" aria-hidden="true" />
+              Draft with AI
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={openNew}
+            className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#00A859] px-4 text-sm font-semibold text-[#F8FAFC] hover:bg-[#10B981] shadow-[0_6px_20px_-8px_rgba(0,168,89,0.55)] transition-colors whitespace-nowrap shrink-0"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            New Snippet
+          </button>
+        </div>
       </div>
 
       {/* Inline Add/Edit Form */}
@@ -439,6 +454,17 @@ export function SnippetsView({
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
+                    {onDraftWithAI && (
+                      <button
+                        type="button"
+                        onClick={() => onDraftWithAI(item.id)}
+                        aria-label={`Adapt "${item.title}" with AI`}
+                        title="Adapt this snippet with AI"
+                        className="p-1.5 rounded-md text-[#64748B] hover:text-[#34D399] hover:bg-[#00A859]/12 transition-colors"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() =>

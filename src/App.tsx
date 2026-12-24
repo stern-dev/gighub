@@ -83,6 +83,7 @@ import { DailyChecklistCard } from './components/DailyChecklistCard';
 import { EndOfDayModal } from './components/EndOfDayModal';
 import { SnippetFillModal } from './components/SnippetFillModal';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
+import { AIHelperModal, type AIHelperMode } from './components/AIHelperModal';
 import { OfflineIndicator } from './components/PWAStatus';
 import { ToastStack, type ToastMessage } from './components/Toast';
 
@@ -103,6 +104,9 @@ export default function App() {
   const [invoiceOpen, setInvoiceOpen] = useState(false);
   const [wrapOpen, setWrapOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiMode, setAiMode] = useState<AIHelperMode>('draft');
+  const [aiSnippetId, setAiSnippetId] = useState<string | null>(null);
   const [focusMode, setFocusMode] = useState(false);
   const [fillSnippet, setFillSnippet] = useState<SnippetItem | null>(null);
   const [editingSession, setEditingSession] = useState<SessionLog | null>(null);
@@ -1257,6 +1261,7 @@ export default function App() {
 
       if (e.key === 'Escape') {
         if (fillSnippet) setFillSnippet(null);
+        else if (aiOpen) setAiOpen(false);
         else if (searchOpen) setSearchOpen(false);
         else if (wrapOpen) setWrapOpen(false);
         else if (editingSession) setEditingSession(null);
@@ -1307,6 +1312,7 @@ export default function App() {
     invoiceOpen,
     wrapOpen,
     searchOpen,
+    aiOpen,
     fillSnippet,
     focusMode,
     editingSession,
@@ -1317,6 +1323,12 @@ export default function App() {
     handleStartOrResume,
     handleLogSession,
   ]);
+
+  const openAI = useCallback((mode: AIHelperMode, snippetId?: string) => {
+    setAiMode(mode);
+    setAiSnippetId(snippetId ?? null);
+    setAiOpen(true);
+  }, []);
 
   // Non-deleted active slices for UI rendering, KPIs, search, invoices & exports
   const activeSessions = useMemo(
@@ -1551,6 +1563,7 @@ export default function App() {
                       onViewAll={() => setView('logs')}
                       onEdit={setEditingSession}
                       onDelete={handleDeleteSession}
+                      onOpenInsights={() => openAI('summary')}
                     />
                   </div>
 
@@ -1636,6 +1649,7 @@ export default function App() {
                 onAdd={handleAddSnippet}
                 onUpdate={handleUpdateSnippet}
                 onDelete={handleDeleteSnippet}
+                onDraftWithAI={(snippetId) => openAI('draft', snippetId)}
               />
             )}
 
@@ -1677,6 +1691,7 @@ export default function App() {
                 onExportCsv={handleExportCsv}
                 onExportExpensesCsv={handleExportExpensesCsv}
                 onOpenInvoice={() => setInvoiceOpen(true)}
+                onOpenInsights={() => openAI('summary')}
                 invoiceCount={activeInvoices.length}
               />
             )}
@@ -1775,6 +1790,20 @@ export default function App() {
         }}
         onCopySnippet={handleCopySnippet}
         onEditSession={setEditingSession}
+      />
+
+      <AIHelperModal
+        open={aiOpen}
+        mode={aiMode}
+        initialSnippetId={aiSnippetId}
+        onClose={() => setAiOpen(false)}
+        snippets={activeSnippets}
+        sessions={activeSessions}
+        platforms={activePlatformItems}
+        expenses={activeExpenses}
+        settings={state.settings}
+        onSaveSnippet={handleAddSnippet}
+        onToast={pushToast}
       />
 
       <DataModal

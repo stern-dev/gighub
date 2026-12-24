@@ -5,6 +5,7 @@ import {
   FileText,
   Pencil,
   Plus,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -48,6 +49,7 @@ interface RecentSessionsProps {
   onViewAll: () => void;
   onEdit: (session: SessionLog) => void;
   onDelete: (id: string) => void;
+  onOpenInsights?: () => void;
 }
 
 export function RecentSessions({
@@ -56,6 +58,7 @@ export function RecentSessions({
   onViewAll,
   onEdit,
   onDelete,
+  onOpenInsights,
 }: RecentSessionsProps) {
   const recent = [...sessions]
     .sort((a, b) => new Date(b.endedAt).getTime() - new Date(a.endedAt).getTime())
@@ -70,13 +73,25 @@ export function RecentSessions({
         <h2 className="text-base font-semibold text-[#F8FAFC]">
           Recent Sessions
         </h2>
-        <button
-          type="button"
-          onClick={onViewAll}
-          className="text-xs font-medium text-[#34D399] hover:text-[#6EE7B7] whitespace-nowrap shrink-0"
-        >
-          Full log ({sessions.length})
-        </button>
+        <div className="flex items-center gap-3 shrink-0">
+          {onOpenInsights && (
+            <button
+              type="button"
+              onClick={onOpenInsights}
+              className="inline-flex items-center gap-1 text-xs font-medium text-[#CBD5E1] hover:text-[#34D399] whitespace-nowrap shrink-0 transition-colors"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-[#34D399]" aria-hidden="true" />
+              AI Summary
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onViewAll}
+            className="text-xs font-medium text-[#34D399] hover:text-[#6EE7B7] whitespace-nowrap shrink-0"
+          >
+            Full log ({sessions.length})
+          </button>
+        </div>
       </div>
 
       {recent.length === 0 ? (
@@ -189,6 +204,7 @@ interface LogsViewProps {
   onExportCsv: () => void;
   onExportExpensesCsv: () => void;
   onOpenInvoice: () => void;
+  onOpenInsights?: () => void;
   invoiceCount?: number;
 }
 
@@ -209,6 +225,7 @@ export function LogsView({
   onExportCsv,
   onExportExpensesCsv,
   onOpenInvoice,
+  onOpenInsights,
   invoiceCount = 0,
 }: LogsViewProps) {
   const [range, setRange] = useState<'today' | '7d' | '30d' | 'all'>('30d');
@@ -518,6 +535,16 @@ export function LogsView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onOpenInsights && (
+            <button
+              type="button"
+              onClick={onOpenInsights}
+              className="btn-press inline-flex h-10 items-center gap-2 rounded-lg border border-[#00A859]/45 bg-[#00A859]/12 px-3.5 text-sm font-medium text-[#34D399] hover:bg-[#00A859]/22 whitespace-nowrap shrink-0"
+            >
+              <Sparkles className="h-4 w-4" aria-hidden="true" />
+              AI Summary
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenInvoice}
