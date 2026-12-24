@@ -5,6 +5,8 @@ import {
   FileText,
   Pencil,
   Plus,
+  ReceiptText,
+  Repeat,
   Sparkles,
   Trash2,
   X,
@@ -199,11 +201,13 @@ interface LogsViewProps {
   onMarkPlatformPaid: (platform: string) => void;
   onDelete: (id: string) => void;
   onAddExpense: (item: ExpenseItem) => void;
+  onAddExpenses?: (items: ExpenseItem[]) => void;
   onUpdateExpense: (item: ExpenseItem) => void;
   onDeleteExpense: (id: string) => void;
   onExportCsv: () => void;
   onExportExpensesCsv: () => void;
   onOpenInvoice: () => void;
+  onOpenTaxStatement?: () => void;
   onOpenInsights?: () => void;
   invoiceCount?: number;
 }
@@ -220,11 +224,13 @@ export function LogsView({
   onMarkPlatformPaid,
   onDelete,
   onAddExpense,
+  onAddExpenses,
   onUpdateExpense,
   onDeleteExpense,
   onExportCsv,
   onExportExpensesCsv,
   onOpenInvoice,
+  onOpenTaxStatement,
   onOpenInsights,
   invoiceCount = 0,
 }: LogsViewProps) {
@@ -411,6 +417,74 @@ export function LogsView({
   );
   const totalUnpaidForecastUsd = cashflowForecast.reduce((sum, b) => sum + b.usd, 0);
 
+  // Deduplicated monthly recurring expenses not yet logged for the current YYYY-MM
+  const currentMonthKey = localDateKey().slice(0, 7);
+  const dueRecurringBills = useMemo(() => {
+    const recurringTemplates = new Map<string, ExpenseItem>();
+    const loggedThisMonth = new Set<string>();
+
+    for (const ex of expenses) {
+      const key = `${ex.title.trim().toLowerCase()}|${ex.category}`;
+      if (ex.date?.slice(0, 7) === currentMonthKey) {
+        loggedThisMonth.add(key);
+      }
+      if (ex.recurring) {
+        const existing = recurringTemplates.get(key);
+        if (!existing || ex.date.localeCompare(existing.date) > 0) {
+          recurringTemplates.set(key, ex);
+        }
+      }
+    }
+
+    const due: ExpenseItem[] = [];
+    for (const [key, template] of recurringTemplates.entries()) {
+      if (!loggedThisMonth.has(key)) {
+        due.push(template);
+      }
+    }
+    return due.sort((a, b) => b.amountKes - a.amountKes);
+  }, [expenses, currentMonthKey]);
+
+  const dueRecurringTotalKes = dueRecurringBills.reduce(
+    (sum, ex) => sum + ex.amountKes,
+    0
+  );
+
+  const handleLogRecurring = () => {
+    if (dueRecurringBills.length === 0) return;
+    const nowDate = new Date();
+    const year = nowDate.getFullYear();
+    const monthIndex = nowDate.getMonth();
+    const maxDay = new Date(year, monthIndex + 1, 0).getDate();
+    const nowIso = nowDate.toISOString();
+
+    const newEntries: ExpenseItem[] = dueRecurringBills.map((tpl) => {
+      const rawDay = parseInt(tpl.date.slice(8, 10), 10);
+      const safeDay = Number.isFinite(rawDay)
+        ? Math.min(maxDay, Math.max(1, rawDay))
+        : Math.min(maxDay, nowDate.getDate());
+      const dateStr = `${currentMonthKey}-${String(safeDay).padStart(2, '0')}`;
+      return {
+        id: makeId('exp'),
+        title: tpl.title,
+        category: tpl.category,
+        amountKes: tpl.amountKes,
+        date: dateStr,
+        recurring: true,
+        note: tpl.note || 'Auto-logged monthly bill',
+        updatedAt: nowIso,
+      };
+    });
+
+    if (onAddExpenses) {
+      onAddExpenses(newEntries);
+    } else {
+      for (const item of newEntries) {
+        onAddExpense(item);
+      }
+    }
+  };
+
   const handleAddManual = (e: React.FormEvent) => {
     e.preventDefault();
     const rate = Math.max(0, parseFloat(mRate) || 0);
@@ -543,6 +617,16 @@ export function LogsView({
             >
               <Sparkles className="h-4 w-4" aria-hidden="true" />
               AI Summary
+            </button>
+          )}
+          {onOpenTaxStatement && (
+            <button
+              type="button"
+              onClick={onOpenTaxStatement}
+              className="btn-press inline-flex h-10 items-center gap-2 rounded-lg border border-white/[0.12] bg-white/[0.05] px-3.5 text-sm font-medium text-[#F8FAFC] hover:bg-white/[0.1] whitespace-nowrap shrink-0"
+            >
+              <ReceiptText className="h-4 w-4 text-[#CBD5E1]" aria-hidden="true" />
+              Tax Statement
             </button>
           )}
           <button
@@ -902,6 +986,36 @@ export function LogsView({
             </button>
           </div>
         </div>
+
+        {dueRecurringBills.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] bg-[#00A859]/[0.07] px-4 py-3 sm:px-5">
+            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+              <Repeat className="h-4 w-4 text-[#34D399] shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-[#F8FAFC]">
+                  {dueRecurringBills.length}{' '}
+                  {dueRecurringBills.length === 1 ? 'recurring bill' : 'recurring bills'} due for{' '}
+                  <span className="font-mono">{currentMonthKey}</span>
+                  <span className="text-[#64748B]"> · </span>
+                  <span className="font-mono text-[#34D399] tabular-nums">
+                    {formatKes(dueRecurringTotalKes)}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[11px] text-[#94A3B8] truncate">
+                  {dueRecurringBills.map((b) => b.title).join(', ')}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleLogRecurring}
+              className="btn-press inline-flex h-8 items-center gap-1.5 rounded-md border border-[#00A859]/50 bg-[#00A859]/20 px-3 text-xs font-semibold text-[#34D399] hover:bg-[#00A859]/30 whitespace-nowrap shrink-0"
+            >
+              <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
+              Log Recurring ({dueRecurringBills.length})
+            </button>
+          </div>
+        )}
 
         {expenseOpen && (
           <form

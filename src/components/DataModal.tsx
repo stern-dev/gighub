@@ -1,5 +1,7 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  Bell,
+  BellOff,
   Cloud,
   CloudOff,
   Download,
@@ -14,6 +16,12 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type { AppSettings, GigHubState } from '../types';
+import {
+  getNotificationPermission,
+  requestNotificationPermission,
+  sendBrowserNotification,
+  type BrowserNotificationPermission,
+} from '../utils/notifications';
 import { validateImportedBackup } from '../utils/storage';
 import { PWAInstallCard } from './PWAStatus';
 
@@ -86,10 +94,48 @@ export function DataModal({
   const [importError, setImportError] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [notifPermission, setNotifPermission] = useState<BrowserNotificationPermission>(
+    () => getNotificationPermission()
+  );
+  const [testSent, setTestSent] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setNotifPermission(getNotificationPermission());
+      setTestSent(false);
+    }
+  }, [open]);
 
   if (!open) return null;
 
   const activeSessionCount = state.sessions.filter((s) => !s.deletedAt).length;
+  const alertsActive =
+    Boolean(state.settings.browserNotifications) && notifPermission === 'granted';
+
+  const handleToggleBrowserAlerts = async (checked: boolean) => {
+    if (!checked) {
+      onUpdateSettings({ browserNotifications: false });
+      return;
+    }
+    const perm = await requestNotificationPermission();
+    setNotifPermission(perm);
+    if (perm === 'granted') {
+      onUpdateSettings({ browserNotifications: true });
+    } else {
+      onUpdateSettings({ browserNotifications: false });
+    }
+  };
+
+  const handleTestNotification = () => {
+    const ok = sendBrowserNotification('GigHub desktop alerts enabled', {
+      body: 'You will get alerts for completed sprints, breaks, and paused timers.',
+      tag: 'gighub-test',
+    });
+    if (ok) {
+      setTestSent(true);
+      window.setTimeout(() => setTestSent(false), 2000);
+    }
+  };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -458,6 +504,65 @@ export function DataModal({
                   />
                   <span>Gentle chime alert</span>
                 </label>
+              </div>
+
+              <div className="mt-1 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-white/[0.08] bg-white/[0.02] px-3.5 py-2.5">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  {alertsActive ? (
+                    <Bell className="h-4 w-4 text-[#34D399] shrink-0 mt-0.5" aria-hidden="true" />
+                  ) : (
+                    <BellOff className="h-4 w-4 text-[#64748B] shrink-0 mt-0.5" aria-hidden="true" />
+                  )}
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-x-2 text-xs font-medium text-[#F8FAFC]">
+                      <span>Desktop alerts (this device)</span>
+                      <span className="text-[#475569]">·</span>
+                      <span
+                        className={
+                          alertsActive
+                            ? 'text-[#34D399]'
+                            : notifPermission === 'denied'
+                            ? 'text-[#FB7185]'
+                            : 'text-[#64748B]'
+                        }
+                      >
+                        {notifPermission === 'unsupported'
+                          ? 'Not supported'
+                          : notifPermission === 'denied'
+                          ? 'Blocked in browser'
+                          : alertsActive
+                          ? 'Enabled'
+                          : 'Off'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#64748B]">
+                      {notifPermission === 'denied'
+                        ? 'Allow notifications for this site in your browser settings to enable alerts.'
+                        : 'Notify when a Pomodoro sprint ends, a break is due, or your timer pauses too long.'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {alertsActive && (
+                    <button
+                      type="button"
+                      onClick={handleTestNotification}
+                      className="btn-press rounded-md border border-white/[0.12] bg-white/[0.05] px-2.5 py-1 text-[11px] font-medium text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.1]"
+                    >
+                      {testSent ? 'Sent!' : 'Send test'}
+                    </button>
+                  )}
+                  <label className="inline-flex items-center gap-2 text-xs text-[#CBD5E1] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={alertsActive}
+                      disabled={notifPermission === 'unsupported'}
+                      onChange={(e) => void handleToggleBrowserAlerts(e.target.checked)}
+                      className="h-4 w-4 rounded accent-[#00A859] disabled:opacity-40"
+                    />
+                    <span>{alertsActive ? 'On' : 'Enable'}</span>
+                  </label>
+                </div>
               </div>
             </section>
           </div>

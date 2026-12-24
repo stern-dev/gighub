@@ -239,6 +239,7 @@ export interface AppSettings {
   breakReminderMinutes: number;
   idleNudgeMinutes: number;
   soundAlerts: boolean;
+  browserNotifications?: boolean;
   invoiceSenderName: string;
   invoiceSenderEmail: string;
   invoicePaymentDetails: string;

@@ -43,6 +43,7 @@ import {
 } from './utils/format';
 import { fetchLiveUsdToKes } from './utils/fx';
 import { playGentleChime } from './utils/sound';
+import { sendBrowserNotification } from './utils/notifications';
 import { createSeedState } from './data/seedData';
 import { auth } from './lib/firebase';
 import {
@@ -84,6 +85,7 @@ import { EndOfDayModal } from './components/EndOfDayModal';
 import { SnippetFillModal } from './components/SnippetFillModal';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { AIHelperModal, type AIHelperMode } from './components/AIHelperModal';
+import { TaxStatementModal } from './components/TaxStatementModal';
 import { OfflineIndicator } from './components/PWAStatus';
 import { ToastStack, type ToastMessage } from './components/Toast';
 
@@ -102,6 +104,7 @@ export default function App() {
   const [view, setView] = useState<ViewId>('overview');
   const [dataOpen, setDataOpen] = useState(false);
   const [invoiceOpen, setInvoiceOpen] = useState(false);
+  const [taxStatementOpen, setTaxStatementOpen] = useState(false);
   const [wrapOpen, setWrapOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
@@ -417,6 +420,12 @@ export default function App() {
     ) {
       breakFiredRef.current = true;
       if (state.settings.soundAlerts) playGentleChime();
+      if (state.settings.browserNotifications) {
+        sendBrowserNotification('Time for a quick break', {
+          body: `${breakMins} minutes active on ${state.timer.platform}. Stretch and hydrate.`,
+          tag: 'gighub-break',
+        });
+      }
       pushToast(`Time for a quick break (${breakMins}m active)`, 'info', {
         label: 'Snooze 10m',
         onClick: () => {
@@ -440,6 +449,12 @@ export default function App() {
     ) {
       idleFiredRef.current = true;
       if (state.settings.soundAlerts) playGentleChime();
+      if (state.settings.browserNotifications) {
+        sendBrowserNotification('Timer paused — still working?', {
+          body: `Paused for ${idleMins}m on ${state.timer.platform}. Resume or log your shift.`,
+          tag: 'gighub-idle',
+        });
+      }
       pushToast(`Timer paused for ${idleMins}m — resume or log shift?`, 'warning', {
         label: 'Snooze 10m',
         onClick: () => {
@@ -457,6 +472,12 @@ export default function App() {
       if (completedCycles > lastSprintCycleRef.current) {
         lastSprintCycleRef.current = completedCycles;
         if (state.settings.soundAlerts) playGentleChime();
+        if (state.settings.browserNotifications) {
+          sendBrowserNotification(`Sprint #${completedCycles} complete`, {
+            body: `Great focus! Take a ${breakMins}m break before starting the next sprint.`,
+            tag: 'gighub-sprint',
+          });
+        }
         pushToast(
           `Sprint #${completedCycles} complete — take a ${breakMins}m break`,
           'success'
@@ -477,6 +498,7 @@ export default function App() {
     nowMs,
     activeSeconds,
     state.timer.status,
+    state.timer.platform,
     state.timer.idleStartedAtMs,
     state.timer.pomodoroEnabled,
     state.timer.pomodoroMinutes,
@@ -484,14 +506,20 @@ export default function App() {
     state.settings.breakReminderMinutes,
     state.settings.idleNudgeMinutes,
     state.settings.soundAlerts,
+    state.settings.browserNotifications,
     pushToast,
   ]);
 
   const updateSettings = useCallback(
     (patch: Partial<AppSettings>) => {
+      const patchKeys = Object.keys(patch);
+      const isLocalOnly =
+        patchKeys.length > 0 && patchKeys.every((k) => k === 'browserNotifications');
       setState((prev) => {
         const nextSettings = { ...prev.settings, ...patch };
-        scheduleSettingsSync(nextSettings);
+        if (!isLocalOnly) {
+          scheduleSettingsSync(nextSettings);
+        }
         return { ...prev, settings: nextSettings };
       });
     },
@@ -1033,6 +1061,21 @@ export default function App() {
     [pushToast, runCloudTask]
   );
 
+  const handleAddExpenses = useCallback(
+    (items: ExpenseItem[]) => {
+      if (items.length === 0) return;
+      setState((prev) => ({ ...prev, expenses: [...items, ...prev.expenses] }));
+      void runCloudTask(async (uid) => {
+        await Promise.all(items.map((item) => upsertExpenseDoc(uid, item, true)));
+      });
+      pushToast(
+        `Logged ${items.length} recurring ${items.length === 1 ? 'bill' : 'bills'}`,
+        'success'
+      );
+    },
+    [pushToast, runCloudTask]
+  );
+
   const handleUpdateExpense = useCallback(
     (item: ExpenseItem) => {
       setState((prev) => ({
@@ -1265,6 +1308,7 @@ export default function App() {
         else if (searchOpen) setSearchOpen(false);
         else if (wrapOpen) setWrapOpen(false);
         else if (editingSession) setEditingSession(null);
+        else if (taxStatementOpen) setTaxStatementOpen(false);
         else if (invoiceOpen) setInvoiceOpen(false);
         else if (dataOpen) setDataOpen(false);
         else if (focusMode) setFocusMode(false);
@@ -1310,6 +1354,7 @@ export default function App() {
   }, [
     dataOpen,
     invoiceOpen,
+    taxStatementOpen,
     wrapOpen,
     searchOpen,
     aiOpen,
@@ -1489,7 +1534,7 @@ export default function App() {
         key={focusMode ? 'focus' : view}
         className={`relative z-10 view-enter mx-auto w-full flex-1 px-4 py-5 sm:px-6 sm:py-6 ${
           focusMode ? 'max-w-2xl pb-8' : 'max-w-[1360px] pb-24 md:pb-10'
-        } ${invoiceOpen ? 'print:hidden' : ''}`}
+        } ${invoiceOpen || taxStatementOpen ? 'print:hidden' : ''}`}
       >
         {focusMode ? (
           <div className="flex flex-col gap-4">
@@ -1686,11 +1731,13 @@ export default function App() {
                 onMarkPlatformPaid={handleMarkPlatformPaid}
                 onDelete={handleDeleteSession}
                 onAddExpense={handleAddExpense}
+                onAddExpenses={handleAddExpenses}
                 onUpdateExpense={handleUpdateExpense}
                 onDeleteExpense={handleDeleteExpense}
                 onExportCsv={handleExportCsv}
                 onExportExpensesCsv={handleExportExpensesCsv}
                 onOpenInvoice={() => setInvoiceOpen(true)}
+                onOpenTaxStatement={() => setTaxStatementOpen(true)}
                 onOpenInsights={() => openAI('summary')}
                 invoiceCount={activeInvoices.length}
               />
@@ -1757,6 +1804,16 @@ export default function App() {
         onSaveInvoice={handleSaveInvoice}
         onUpdateInvoiceStatus={handleUpdateInvoiceStatus}
         onDeleteInvoice={handleDeleteInvoice}
+        onToast={pushToast}
+      />
+
+      <TaxStatementModal
+        open={taxStatementOpen}
+        onClose={() => setTaxStatementOpen(false)}
+        sessions={activeSessions}
+        expenses={activeExpenses}
+        platforms={activePlatformItems}
+        settings={state.settings}
         onToast={pushToast}
       />
 
