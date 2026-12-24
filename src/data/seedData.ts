@@ -1,5 +1,18 @@
 import type { GigHubState } from '../types';
 
+export const SAMPLE_RECORD_IDS = new Set<string>([
+  'seed_s1', 'seed_s2', 'seed_s3', 'seed_s4', 'seed_s5',
+  'snip_1', 'snip_2', 'snip_3', 'snip_4', 'snip_5',
+  'plat_1', 'plat_2', 'plat_3', 'plat_4', 'plat_5', 'plat_6',
+  'sk_1', 'sk_2', 'sk_3', 'sk_4', 'sk_5', 'sk_6', 'sk_7', 'sk_8',
+  'exp_1', 'exp_2',
+  'chk_1', 'chk_2', 'chk_3', 'chk_4',
+]);
+
+export function isSampleRecordId(id: string): boolean {
+  return SAMPLE_RECORD_IDS.has(id);
+}
+
 function isoHoursAgo(hoursAgo: number): string {
   return new Date(Date.now() - hoursAgo * 3600 * 1000).toISOString();
 }

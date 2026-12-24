@@ -35,11 +35,30 @@ export interface EarningsSummaryRequest {
 }
 
 async function postJson<T>(url: string, body: unknown): Promise<T> {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    throw new Error('You appear to be offline. Reconnect to use AI drafting and insights.');
+  }
+
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 30_000);
+
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('AI request timed out. Please try again.');
+    }
+    throw new Error('Could not reach the server. Check your connection and try again.');
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+
   let data: Record<string, unknown> = {};
   try {
     data = (await res.json()) as Record<string, unknown>;

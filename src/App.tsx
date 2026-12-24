@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   LayoutGrid,
@@ -8,6 +8,7 @@ import {
   ListOrdered,
   Database,
   Search,
+  X,
 } from 'lucide-react';
 import type {
   ActiveTimerState,
@@ -45,7 +46,7 @@ import {
 import { fetchLiveUsdToKes } from './utils/fx';
 import { playGentleChime } from './utils/sound';
 import { sendBrowserNotification } from './utils/notifications';
-import { createSeedState } from './data/seedData';
+import { createSeedState, isSampleRecordId } from './data/seedData';
 import { auth } from './lib/firebase';
 import {
   mergeById,
@@ -77,21 +78,44 @@ import { EarningsBar } from './components/EarningsBar';
 import { EarningsChart } from './components/EarningsChart';
 import { ShiftTimer } from './components/ShiftTimer';
 import { QuickSnippetsTray, SnippetsView } from './components/SnippetsView';
-import { PlatformsView } from './components/PlatformsView';
-import { SkillsView } from './components/SkillsView';
 import { LogsView, RecentSessions } from './components/LogsView';
-import { SessionEditModal } from './components/SessionEditModal';
-import { InvoiceModal } from './components/InvoiceModal';
-import { DataModal } from './components/DataModal';
 import { DailyChecklistCard } from './components/DailyChecklistCard';
-import { EndOfDayModal } from './components/EndOfDayModal';
-import { SnippetFillModal } from './components/SnippetFillModal';
-import { GlobalSearchModal } from './components/GlobalSearchModal';
-import { AIHelperModal, type AIHelperMode } from './components/AIHelperModal';
-import { TaxStatementModal } from './components/TaxStatementModal';
+import type { AIHelperMode } from './components/AIHelperModal';
 import { OfflineIndicator } from './components/PWAStatus';
 import { ToastStack, type ToastMessage } from './components/Toast';
 
+const PlatformsView = lazy(() =>
+  import('./components/PlatformsView').then((m) => ({ default: m.PlatformsView }))
+);
+const SkillsView = lazy(() =>
+  import('./components/SkillsView').then((m) => ({ default: m.SkillsView }))
+);
+const SessionEditModal = lazy(() =>
+  import('./components/SessionEditModal').then((m) => ({ default: m.SessionEditModal }))
+);
+const InvoiceModal = lazy(() =>
+  import('./components/InvoiceModal').then((m) => ({ default: m.InvoiceModal }))
+);
+const DataModal = lazy(() =>
+  import('./components/DataModal').then((m) => ({ default: m.DataModal }))
+);
+const EndOfDayModal = lazy(() =>
+  import('./components/EndOfDayModal').then((m) => ({ default: m.EndOfDayModal }))
+);
+const SnippetFillModal = lazy(() =>
+  import('./components/SnippetFillModal').then((m) => ({ default: m.SnippetFillModal }))
+);
+const GlobalSearchModal = lazy(() =>
+  import('./components/GlobalSearchModal').then((m) => ({ default: m.GlobalSearchModal }))
+);
+const AIHelperModal = lazy(() =>
+  import('./components/AIHelperModal').then((m) => ({ default: m.AIHelperModal }))
+);
+const TaxStatementModal = lazy(() =>
+  import('./components/TaxStatementModal').then((m) => ({ default: m.TaxStatementModal }))
+);
+
+const SAMPLE_BANNER_DISMISSED_KEY = 'gighub_sample_banner_dismissed_v1';
 const DEFAULT_TITLE = 'GigHub — Freelancer & Remote Work Command Center';
 
 const NAV_ITEMS: { id: ViewId; label: string; icon: typeof LayoutGrid }[] = [
@@ -119,6 +143,14 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [syncingFx, setSyncingFx] = useState(false);
+  const [sampleBannerDismissed, setSampleBannerDismissed] = useState(() => {
+    try {
+      return window.localStorage.getItem(SAMPLE_BANNER_DISMISSED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [confirmClearSamples, setConfirmClearSamples] = useState(false);
 
   // Optional Firebase Auth / Cloud Sync state
   const [user, setUser] = useState<User | null>(null);
@@ -1484,6 +1516,148 @@ export default function App() {
     activeInvoices.length +
     activeClientProfiles.length;
 
+  const sampleRecordCount = useMemo(() => {
+    const count = (arr: { id: string }[]) =>
+      arr.reduce((sum, item) => sum + (isSampleRecordId(item.id) ? 1 : 0), 0);
+    return (
+      count(activeSessions) +
+      count(activeSnippets) +
+      count(activePlatformItems) +
+      count(activeSkills) +
+      count(activeExpenses) +
+      count(activeChecklist)
+    );
+  }, [
+    activeSessions,
+    activeSnippets,
+    activePlatformItems,
+    activeSkills,
+    activeExpenses,
+    activeChecklist,
+  ]);
+
+  const dismissSampleBanner = useCallback(() => {
+    setSampleBannerDismissed(true);
+    setConfirmClearSamples(false);
+    try {
+      window.localStorage.setItem(SAMPLE_BANNER_DISMISSED_KEY, '1');
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
+
+  const handleClearSampleData = useCallback(() => {
+    const curr = stateRef.current;
+    const removedSessions = curr.sessions.filter((s) => !s.deletedAt && isSampleRecordId(s.id));
+    const removedSnippets = curr.snippets.filter((s) => !s.deletedAt && isSampleRecordId(s.id));
+    const removedPlatforms = curr.platforms.filter((p) => !p.deletedAt && isSampleRecordId(p.id));
+    const removedSkills = curr.skills.filter((s) => !s.deletedAt && isSampleRecordId(s.id));
+    const removedExpenses = curr.expenses.filter((e) => !e.deletedAt && isSampleRecordId(e.id));
+    const removedChecklist = curr.checklist.filter((c) => !c.deletedAt && isSampleRecordId(c.id));
+
+    const totalRemoved =
+      removedSessions.length +
+      removedSnippets.length +
+      removedPlatforms.length +
+      removedSkills.length +
+      removedExpenses.length +
+      removedChecklist.length;
+    if (totalRemoved === 0) return;
+
+    const deletedAt = new Date().toISOString();
+    const markRemoved = <T extends { id: string; deletedAt?: string; updatedAt?: string }>(
+      list: T[]
+    ): T[] =>
+      list.map((item) =>
+        !item.deletedAt && isSampleRecordId(item.id)
+          ? { ...item, deletedAt, updatedAt: deletedAt }
+          : item
+      );
+
+    setState((prev) => ({
+      ...prev,
+      sessions: markRemoved(prev.sessions),
+      snippets: markRemoved(prev.snippets),
+      platforms: markRemoved(prev.platforms),
+      skills: markRemoved(prev.skills),
+      expenses: markRemoved(prev.expenses),
+      checklist: markRemoved(prev.checklist),
+    }));
+    setConfirmClearSamples(false);
+
+    if (user) {
+      void runCloudTask(async (uid) => {
+        await Promise.all([
+          ...removedSessions.map((s) => removeSessionDoc(uid, s, deletedAt)),
+          ...removedSnippets.map((s) => removeSnippetDoc(uid, s, deletedAt)),
+          ...removedPlatforms.map((p) => removePlatformDoc(uid, p, deletedAt)),
+          ...removedSkills.map((s) => removeSkillDoc(uid, s, deletedAt)),
+          ...removedExpenses.map((e) => removeExpenseDoc(uid, e, deletedAt)),
+          ...removedChecklist.map((c) => removeChecklistDoc(uid, c, deletedAt)),
+        ]);
+      });
+    }
+
+    pushToast(`Cleared ${totalRemoved} sample items`, 'info', {
+      label: 'Undo',
+      onClick: () => {
+        const nowIso = new Date().toISOString();
+        const restoreMap = <T extends { id: string }>(removed: T[]) =>
+          new Map(removed.map((item) => [item.id, item]));
+        const sMap = restoreMap(removedSessions);
+        const snMap = restoreMap(removedSnippets);
+        const pMap = restoreMap(removedPlatforms);
+        const skMap = restoreMap(removedSkills);
+        const eMap = restoreMap(removedExpenses);
+        const cMap = restoreMap(removedChecklist);
+
+        const applyRestore = <T extends { id: string; deletedAt?: string; updatedAt?: string }>(
+          list: T[],
+          map: Map<string, T>
+        ): T[] =>
+          list.map((item) => {
+            const orig = map.get(item.id);
+            return orig ? { ...orig, deletedAt: undefined, updatedAt: nowIso } : item;
+          });
+
+        setState((prev) => ({
+          ...prev,
+          sessions: applyRestore(prev.sessions, sMap),
+          snippets: applyRestore(prev.snippets, snMap),
+          platforms: applyRestore(prev.platforms, pMap),
+          skills: applyRestore(prev.skills, skMap),
+          expenses: applyRestore(prev.expenses, eMap),
+          checklist: applyRestore(prev.checklist, cMap),
+        }));
+
+        if (user) {
+          void runCloudTask(async (uid) => {
+            await Promise.all([
+              ...removedSessions.map((s) =>
+                upsertSessionDoc(uid, { ...s, deletedAt: undefined, updatedAt: nowIso }, false)
+              ),
+              ...removedSnippets.map((s) =>
+                upsertSnippetDoc(uid, { ...s, deletedAt: undefined, updatedAt: nowIso }, false)
+              ),
+              ...removedPlatforms.map((p) =>
+                upsertPlatformDoc(uid, { ...p, deletedAt: undefined, updatedAt: nowIso }, false)
+              ),
+              ...removedSkills.map((s) =>
+                upsertSkillDoc(uid, { ...s, deletedAt: undefined, updatedAt: nowIso }, false)
+              ),
+              ...removedExpenses.map((e) =>
+                upsertExpenseDoc(uid, { ...e, deletedAt: undefined, updatedAt: nowIso }, false)
+              ),
+              ...removedChecklist.map((c) =>
+                upsertChecklistDoc(uid, { ...c, deletedAt: undefined, updatedAt: nowIso }, false)
+              ),
+            ]);
+          });
+        }
+      },
+    });
+  }, [pushToast, runCloudTask, user]);
+
   const metrics = useMemo(
     () => computeTodayWeekMonth(activeSessions),
     [activeSessions]
@@ -1527,6 +1701,13 @@ export default function App() {
 
   return (
     <div className="relative min-h-screen bg-[#07090C] text-[#F8FAFC] flex flex-col overflow-x-hidden">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-lg focus:bg-[#00A859] focus:px-3.5 focus:py-2 focus:text-xs focus:font-semibold focus:text-[#04110B] focus:shadow-lg"
+      >
+        Skip to main content
+      </a>
+
       {/* Subtle fixed ambient glow layer (Kenyan forest green & muted crimson pools) */}
       <div
         aria-hidden="true"
@@ -1564,6 +1745,7 @@ export default function App() {
                   <button
                     key={item.id}
                     type="button"
+                    aria-current={active ? 'page' : undefined}
                     onClick={() => setView(item.id)}
                     className={`relative py-4 text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
                       active
@@ -1598,13 +1780,59 @@ export default function App() {
 
       <div className="print:hidden relative z-20">
         <OfflineIndicator />
+        {!focusMode && !sampleBannerDismissed && sampleRecordCount > 0 && (
+          <div
+            role="region"
+            aria-label="Starter sample data notice"
+            className="border-b border-white/[0.08] bg-[#0B1217]/85 backdrop-blur-md"
+          >
+            <div className="mx-auto flex max-w-[1360px] flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs sm:px-6">
+              <p className="text-[#CBD5E1]">
+                Showing <span className="font-mono tabular-nums text-[#F8FAFC]">{sampleRecordCount}</span>{' '}
+                starter sample items so you can explore right away. Clear them anytime without affecting your own logs.
+              </p>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!confirmClearSamples) {
+                      setConfirmClearSamples(true);
+                      window.setTimeout(() => setConfirmClearSamples(false), 3500);
+                      return;
+                    }
+                    handleClearSampleData();
+                  }}
+                  className={`btn-press rounded-md border px-2.5 py-1 text-[11px] font-medium whitespace-nowrap ${
+                    confirmClearSamples
+                      ? 'border-[#F59E0B]/60 bg-[#F59E0B]/20 text-[#FDE68A]'
+                      : 'border-[#00A859]/40 bg-[#00A859]/12 text-[#6EE7B7] hover:bg-[#00A859]/20'
+                  }`}
+                >
+                  {confirmClearSamples ? 'Confirm Clear Samples' : 'Clear sample data'}
+                </button>
+                <button
+                  type="button"
+                  onClick={dismissSampleBanner}
+                  aria-label="Dismiss sample data banner"
+                  className="btn-press rounded-md p-1 text-[#94A3B8] hover:bg-white/[0.08] hover:text-[#F8FAFC]"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Main Content */}
       <main
+        id="main-content"
+        tabIndex={-1}
         key={focusMode ? 'focus' : view}
-        className={`relative z-10 view-enter mx-auto w-full flex-1 px-4 py-5 sm:px-6 sm:py-6 ${
-          focusMode ? 'max-w-2xl pb-8' : 'max-w-[1360px] pb-24 md:pb-10'
+        className={`relative z-10 view-enter mx-auto w-full flex-1 px-4 py-5 sm:px-6 sm:py-6 focus:outline-none ${
+          focusMode
+            ? 'max-w-2xl pb-[calc(2rem+env(safe-area-inset-bottom))]'
+            : 'max-w-[1360px] pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-10'
         } ${invoiceOpen || taxStatementOpen ? 'print:hidden' : ''}`}
       >
         {focusMode ? (
@@ -1770,23 +1998,35 @@ export default function App() {
             )}
 
             {view === 'platforms' && (
-              <PlatformsView
-                platforms={activePlatformItems}
-                onAdd={handleAddPlatform}
-                onUpdate={handleUpdatePlatform}
-                onDelete={handleDeletePlatform}
-                onStartShift={handleStartShiftFromPlatform}
-              />
+              <Suspense
+                fallback={
+                  <div className="glass-panel h-48 rounded-xl animate-pulse" aria-label="Loading platforms" />
+                }
+              >
+                <PlatformsView
+                  platforms={activePlatformItems}
+                  onAdd={handleAddPlatform}
+                  onUpdate={handleUpdatePlatform}
+                  onDelete={handleDeletePlatform}
+                  onStartShift={handleStartShiftFromPlatform}
+                />
+              </Suspense>
             )}
 
             {view === 'skills' && (
-              <SkillsView
-                skills={activeSkills}
-                onToggle={handleToggleSkill}
-                onAdd={handleAddSkill}
-                onUpdate={handleUpdateSkill}
-                onDelete={handleDeleteSkill}
-              />
+              <Suspense
+                fallback={
+                  <div className="glass-panel h-48 rounded-xl animate-pulse" aria-label="Loading skills" />
+                }
+              >
+                <SkillsView
+                  skills={activeSkills}
+                  onToggle={handleToggleSkill}
+                  onAdd={handleAddSkill}
+                  onUpdate={handleUpdateSkill}
+                  onDelete={handleDeleteSkill}
+                />
+              </Suspense>
             )}
 
             {view === 'logs' && (
@@ -1823,7 +2063,7 @@ export default function App() {
           type="button"
           onClick={() => setSearchOpen(true)}
           aria-label="Search GigHub"
-          className="print:hidden md:hidden fixed right-4 bottom-[4.5rem] z-30 btn-press flex h-11 w-11 items-center justify-center rounded-full border border-[#00A859]/45 bg-[#0E1614]/90 text-[#34D399] shadow-[0_8px_28px_-6px_rgba(0,168,89,0.55)] backdrop-blur-xl"
+          className="print:hidden md:hidden fixed right-4 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-30 btn-press flex h-11 w-11 items-center justify-center rounded-full border border-[#00A859]/45 bg-[#0E1614]/90 text-[#34D399] shadow-[0_8px_28px_-6px_rgba(0,168,89,0.55)] backdrop-blur-xl"
         >
           <Search className="h-4.5 w-4.5" aria-hidden="true" />
         </button>
@@ -1833,173 +2073,202 @@ export default function App() {
       {!focusMode && (
         <nav
           aria-label="Mobile navigation"
-          className="print:hidden md:hidden fixed inset-x-0 bottom-0 z-30 h-14 border-t border-white/[0.08] bg-[#07090C]/80 backdrop-blur-xl grid grid-cols-5"
+          className="print:hidden md:hidden fixed inset-x-0 bottom-0 z-30 border-t border-white/[0.08] bg-[#07090C]/85 backdrop-blur-xl pb-[env(safe-area-inset-bottom)]"
         >
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = view === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setView(item.id)}
-                className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
-                  active ? 'text-[#34D399]' : 'text-[#64748B]'
-                }`}
-              >
-                <Icon className="h-4 w-4" aria-hidden="true" />
-                <span className="truncate">{item.label}</span>
-              </button>
-            );
-          })}
+          <div className="grid h-14 grid-cols-5">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = view === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => setView(item.id)}
+                  className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
+                    active ? 'text-[#34D399]' : 'text-[#8FA1B8] hover:text-[#CBD5E1]'
+                  }`}
+                >
+                  <Icon className="h-4 w-4" aria-hidden="true" />
+                  <span className="truncate">{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </nav>
       )}
 
-      {/* Modals */}
-      <SessionEditModal
-        session={editingSession}
-        settings={state.settings}
-        platformChoices={platformChoices}
-        onClose={() => setEditingSession(null)}
-        onSave={handleSaveEditedSession}
-      />
+      {/* Lazy-Loaded Modals */}
+      <Suspense fallback={null}>
+        {editingSession && (
+          <SessionEditModal
+            session={editingSession}
+            settings={state.settings}
+            platformChoices={platformChoices}
+            onClose={() => setEditingSession(null)}
+            onSave={handleSaveEditedSession}
+          />
+        )}
 
-      <InvoiceModal
-        open={invoiceOpen}
-        onClose={() => setInvoiceOpen(false)}
-        sessions={activeSessions}
-        platforms={activePlatformItems}
-        invoices={activeInvoices}
-        clientProfiles={activeClientProfiles}
-        settings={state.settings}
-        syncingFx={syncingFx}
-        onSyncFx={handleSyncFx}
-        onUpdateSettings={updateSettings}
-        onSaveInvoice={handleSaveInvoice}
-        onUpdateInvoiceStatus={handleUpdateInvoiceStatus}
-        onDeleteInvoice={handleDeleteInvoice}
-        onSaveClientProfile={handleSaveClientProfile}
-        onDeleteClientProfile={handleDeleteClientProfile}
-        onToast={pushToast}
-      />
+        {invoiceOpen && (
+          <InvoiceModal
+            open={invoiceOpen}
+            onClose={() => setInvoiceOpen(false)}
+            sessions={activeSessions}
+            platforms={activePlatformItems}
+            invoices={activeInvoices}
+            clientProfiles={activeClientProfiles}
+            settings={state.settings}
+            syncingFx={syncingFx}
+            onSyncFx={handleSyncFx}
+            onUpdateSettings={updateSettings}
+            onSaveInvoice={handleSaveInvoice}
+            onUpdateInvoiceStatus={handleUpdateInvoiceStatus}
+            onDeleteInvoice={handleDeleteInvoice}
+            onSaveClientProfile={handleSaveClientProfile}
+            onDeleteClientProfile={handleDeleteClientProfile}
+            onToast={pushToast}
+          />
+        )}
 
-      <TaxStatementModal
-        open={taxStatementOpen}
-        onClose={() => setTaxStatementOpen(false)}
-        sessions={activeSessions}
-        expenses={activeExpenses}
-        platforms={activePlatformItems}
-        settings={state.settings}
-        onToast={pushToast}
-      />
+        {taxStatementOpen && (
+          <TaxStatementModal
+            open={taxStatementOpen}
+            onClose={() => setTaxStatementOpen(false)}
+            sessions={activeSessions}
+            expenses={activeExpenses}
+            platforms={activePlatformItems}
+            settings={state.settings}
+            onToast={pushToast}
+          />
+        )}
 
-      <EndOfDayModal
-        open={wrapOpen}
-        onClose={() => setWrapOpen(false)}
-        sessions={activeSessions}
-        expenses={activeExpenses}
-        checklist={activeChecklist}
-        settings={state.settings}
-        onToast={pushToast}
-      />
+        {wrapOpen && (
+          <EndOfDayModal
+            open={wrapOpen}
+            onClose={() => setWrapOpen(false)}
+            sessions={activeSessions}
+            expenses={activeExpenses}
+            checklist={activeChecklist}
+            settings={state.settings}
+            onToast={pushToast}
+          />
+        )}
 
-      <SnippetFillModal
-        snippet={fillSnippet}
-        onClose={() => setFillSnippet(null)}
-        onCopyText={(sn, resolved) => void executeSnippetCopy(sn, resolved)}
-      />
+        {fillSnippet && (
+          <SnippetFillModal
+            snippet={fillSnippet}
+            onClose={() => setFillSnippet(null)}
+            onCopyText={(sn, resolved) => void executeSnippetCopy(sn, resolved)}
+          />
+        )}
 
-      <GlobalSearchModal
-        open={searchOpen}
-        onClose={() => setSearchOpen(false)}
-        sessions={activeSessions}
-        snippets={activeSnippets}
-        platforms={activePlatformItems}
-        skills={activeSkills}
-        expenses={activeExpenses}
-        onNavigate={(v) => {
-          setFocusMode(false);
-          setView(v);
-        }}
-        onCopySnippet={handleCopySnippet}
-        onEditSession={setEditingSession}
-      />
+        {searchOpen && (
+          <GlobalSearchModal
+            open={searchOpen}
+            onClose={() => setSearchOpen(false)}
+            sessions={activeSessions}
+            snippets={activeSnippets}
+            platforms={activePlatformItems}
+            skills={activeSkills}
+            expenses={activeExpenses}
+            onNavigate={(v) => {
+              setFocusMode(false);
+              setView(v);
+            }}
+            onCopySnippet={handleCopySnippet}
+            onEditSession={setEditingSession}
+          />
+        )}
 
-      <AIHelperModal
-        open={aiOpen}
-        mode={aiMode}
-        initialSnippetId={aiSnippetId}
-        onClose={() => setAiOpen(false)}
-        snippets={activeSnippets}
-        sessions={activeSessions}
-        platforms={activePlatformItems}
-        expenses={activeExpenses}
-        settings={state.settings}
-        onSaveSnippet={handleAddSnippet}
-        onToast={pushToast}
-      />
+        {aiOpen && (
+          <AIHelperModal
+            open={aiOpen}
+            mode={aiMode}
+            initialSnippetId={aiSnippetId}
+            onClose={() => setAiOpen(false)}
+            snippets={activeSnippets}
+            sessions={activeSessions}
+            platforms={activePlatformItems}
+            expenses={activeExpenses}
+            settings={state.settings}
+            onSaveSnippet={handleAddSnippet}
+            onToast={pushToast}
+          />
+        )}
 
-      <DataModal
-        open={dataOpen}
-        onClose={() => setDataOpen(false)}
-        state={state}
-        activeRecordCount={activeRecordCount}
-        user={user}
-        cloudStatus={cloudStatus}
-        liveConnected={liveConnected}
-        lastSyncedAt={lastSyncedAt}
-        syncingFx={syncingFx}
-        onSyncFx={handleSyncFx}
-        onSignIn={handleSignIn}
-        onSignOut={handleSignOut}
-        onSyncNow={() => {
-          if (user) void pullFromCloud(user.uid, false);
-        }}
-        onPushLocalToCloud={() => {
-          if (!user) return;
-          void (async () => {
-            setCloudStatus('syncing');
-            try {
-              const count = await pushFullWorkspace(user.uid, stateRef.current);
-              setLastSyncedAt(new Date().toISOString());
-              setCloudStatus('idle');
-              pushToast(`Uploaded ${count} records to cloud`, 'success');
-            } catch {
-              setCloudStatus('error');
-              pushToast('Upload failed — check connection', 'warning');
-            }
-          })();
-        }}
-        onUpdateSettings={updateSettings}
-        onExportJson={handleExportJson}
-        onExportCsv={handleExportCsv}
-        onImportState={(next) => {
-          setState(next);
-          pushToast('Backup restored', 'success');
-        }}
-        onClearLogs={() => {
-          const deletedAt = new Date().toISOString();
-          const toDelete = stateRef.current.sessions.filter((s) => !s.deletedAt);
-          setState((prev) => ({
-            ...prev,
-            sessions: prev.sessions.map((s) =>
-              s.deletedAt ? s : { ...s, deletedAt, updatedAt: deletedAt }
-            ),
-          }));
-          if (user && toDelete.length > 0) {
-            void runCloudTask(async (uid) => {
-              await Promise.all(
-                toDelete.map((s) => removeSessionDoc(uid, s, deletedAt))
-              );
-            });
-          }
-          pushToast('Earnings logs cleared', 'info');
-        }}
-        onResetAll={() => {
-          setState(createSeedState());
-          pushToast('Demo data restored', 'info');
-        }}
-      />
+        {dataOpen && (
+          <DataModal
+            open={dataOpen}
+            onClose={() => setDataOpen(false)}
+            state={state}
+            activeRecordCount={activeRecordCount}
+            user={user}
+            cloudStatus={cloudStatus}
+            liveConnected={liveConnected}
+            lastSyncedAt={lastSyncedAt}
+            syncingFx={syncingFx}
+            onSyncFx={handleSyncFx}
+            onSignIn={handleSignIn}
+            onSignOut={handleSignOut}
+            onSyncNow={() => {
+              if (user) void pullFromCloud(user.uid, false);
+            }}
+            onPushLocalToCloud={() => {
+              if (!user) return;
+              void (async () => {
+                setCloudStatus('syncing');
+                try {
+                  const count = await pushFullWorkspace(user.uid, stateRef.current);
+                  setLastSyncedAt(new Date().toISOString());
+                  setCloudStatus('idle');
+                  pushToast(`Uploaded ${count} records to cloud`, 'success');
+                } catch {
+                  setCloudStatus('error');
+                  pushToast('Upload failed — check connection', 'warning');
+                }
+              })();
+            }}
+            onUpdateSettings={updateSettings}
+            onExportJson={handleExportJson}
+            onExportCsv={handleExportCsv}
+            onImportState={(next) => {
+              setState(next);
+              pushToast('Backup restored', 'success');
+            }}
+            sampleCount={sampleRecordCount}
+            onClearSampleData={handleClearSampleData}
+            onClearLogs={() => {
+              const deletedAt = new Date().toISOString();
+              const toDelete = stateRef.current.sessions.filter((s) => !s.deletedAt);
+              setState((prev) => ({
+                ...prev,
+                sessions: prev.sessions.map((s) =>
+                  s.deletedAt ? s : { ...s, deletedAt, updatedAt: deletedAt }
+                ),
+              }));
+              if (user && toDelete.length > 0) {
+                void runCloudTask(async (uid) => {
+                  await Promise.all(
+                    toDelete.map((s) => removeSessionDoc(uid, s, deletedAt))
+                  );
+                });
+              }
+              pushToast('Earnings logs cleared', 'info');
+            }}
+            onResetAll={() => {
+              setState(createSeedState());
+              setSampleBannerDismissed(false);
+              try {
+                window.localStorage.removeItem(SAMPLE_BANNER_DISMISSED_KEY);
+              } catch {
+                // Ignore
+              }
+              pushToast('Demo data restored', 'info');
+            }}
+          />
+        )}
+      </Suspense>
 
       {/* Toast Stack */}
       <div className="print:hidden">

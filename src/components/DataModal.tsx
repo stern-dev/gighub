@@ -46,6 +46,8 @@ interface DataModalProps {
   onExportJson: () => void;
   onExportCsv: () => void;
   onImportState: (next: GigHubState) => void;
+  sampleCount?: number;
+  onClearSampleData?: () => void;
   onClearLogs: () => void;
   onResetAll: () => void;
 }
@@ -86,6 +88,8 @@ export function DataModal({
   onExportJson,
   onExportCsv,
   onImportState,
+  sampleCount = 0,
+  onClearSampleData,
   onClearLogs,
   onResetAll,
 }: DataModalProps) {
@@ -94,6 +98,7 @@ export function DataModal({
   const [importError, setImportError] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [confirmClearSamples, setConfirmClearSamples] = useState(false);
   const [notifPermission, setNotifPermission] = useState<BrowserNotificationPermission>(
     () => getNotificationPermission()
   );
@@ -165,7 +170,7 @@ export function DataModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="glass-panel-strong relative w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-xl">
+      <div className="glass-panel-strong modal-enter relative w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-xl">
         <div className="kenya-hairline sticky top-0 z-10 h-[2px] w-full" aria-hidden="true" />
 
         {/* Header */}
@@ -624,9 +629,34 @@ export function DataModal({
 
             <section className="p-5 flex flex-col gap-3">
               <h3 className="text-xs font-medium text-[#94A3B8]">
-                Danger Zone
+                Sample Data &amp; Danger Zone
               </h3>
               <div className="flex flex-wrap items-center gap-2.5">
+                {sampleCount > 0 && onClearSampleData && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!confirmClearSamples) {
+                        setConfirmClearSamples(true);
+                        window.setTimeout(() => setConfirmClearSamples(false), 3500);
+                        return;
+                      }
+                      setConfirmClearSamples(false);
+                      onClearSampleData();
+                    }}
+                    className={`btn-press inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium ${
+                      confirmClearSamples
+                        ? 'border-[#F59E0B]/60 bg-[#F59E0B]/20 text-[#FDE68A]'
+                        : 'border-[#00A859]/35 bg-[#00A859]/10 text-[#6EE7B7] hover:bg-[#00A859]/18'
+                    }`}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    {confirmClearSamples
+                      ? `Confirm Remove ${sampleCount} Sample Items`
+                      : `Clear Sample Data (${sampleCount})`}
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => {

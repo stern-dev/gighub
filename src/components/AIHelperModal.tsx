@@ -319,7 +319,7 @@ export function AIHelperModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="glass-panel-strong relative w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-xl">
+      <div className="glass-panel-strong modal-enter relative w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-xl">
         <div className="kenya-hairline sticky top-0 z-10 h-[2px] w-full" aria-hidden="true" />
 
         {/* Header */}

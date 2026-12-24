@@ -291,7 +291,7 @@ export function TaxStatementModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="glass-panel-strong relative w-full max-w-4xl max-h-[92vh] overflow-y-auto rounded-xl print:max-w-none print:max-h-none print:border-0 print:shadow-none print:bg-white">
+      <div className="glass-panel-strong modal-enter relative w-full max-w-4xl max-h-[92vh] overflow-y-auto rounded-xl print:max-w-none print:max-h-none print:border-0 print:shadow-none print:bg-white">
         <div
           className="kenya-hairline sticky top-0 z-10 h-[2px] w-full print:hidden"
           aria-hidden="true"

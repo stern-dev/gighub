@@ -236,7 +236,7 @@ export function GlobalSearchModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="glass-panel-strong w-full max-w-xl overflow-hidden rounded-xl shadow-2xl">
+      <div className="glass-panel-strong modal-enter w-full max-w-xl overflow-hidden rounded-xl shadow-2xl">
         <div className="kenya-hairline h-[2px] w-full" aria-hidden="true" />
         <div className="flex items-center gap-3 border-b border-white/[0.08] px-4 py-3">
           <Search className="h-4 w-4 text-[#64748B] shrink-0" />

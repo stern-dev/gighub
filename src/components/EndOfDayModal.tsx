@@ -130,7 +130,7 @@ export function EndOfDayModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="glass-panel-strong relative w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-xl">
+      <div className="glass-panel-strong modal-enter relative w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-xl">
         <div className="kenya-hairline sticky top-0 z-10 h-[2px] w-full" aria-hidden="true" />
         <div className="flex items-center justify-between gap-3 border-b border-white/[0.08] px-5 py-4">
           <div>
