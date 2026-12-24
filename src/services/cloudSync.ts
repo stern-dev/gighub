@@ -25,8 +25,10 @@ import {
 import type {
   AppSettings,
   ChecklistItem,
+  ClientProfile,
   ExpenseItem,
   GigHubState,
+  InvoiceCurrency,
   InvoiceLineItem,
   PlatformItem,
   SavedInvoice,
@@ -184,6 +186,10 @@ function buildPlatformPayload(uid: string, p: PlatformItem, includeCreatedAt: bo
   if (typeof p.holdDays === 'number' && Number.isFinite(p.holdDays)) {
     payload.holdDays = Math.round(clampNum(p.holdDays, 0, 365, 0));
   }
+  if (p.appliedDate) payload.appliedDate = clampStr(p.appliedDate, 32);
+  else if (!includeCreatedAt) payload.appliedDate = deleteField();
+  if (p.followUpDate) payload.followUpDate = clampStr(p.followUpDate, 32);
+  else if (!includeCreatedAt) payload.followUpDate = deleteField();
   applyTombstone(payload, p.deletedAt, includeCreatedAt);
   if (includeCreatedAt) payload.createdAt = serverTimestamp();
   return payload;
@@ -262,12 +268,49 @@ function buildInvoicePayload(uid: string, inv: SavedInvoice, includeCreatedAt: b
     taxPercent: clampNum(inv.taxPercent, 0, 80, 0),
     totalUsd: clampNum(inv.totalUsd, 0, 10000000, 0),
     fxRateAtIssue: clampNum(inv.fxRateAtIssue, 0.01, 10000, 129),
+    currency:
+      inv.currency === 'KES' || inv.currency === 'EUR' || inv.currency === 'GBP'
+        ? inv.currency
+        : 'USD',
+    fxRatePerUsd: clampNum(inv.fxRatePerUsd, 0.0001, 100000, 1),
     notes: clampStr(inv.notes, 600),
     updatedAt: serverTimestamp(),
   };
+  if (inv.clientProfileId) payload.clientProfileId = clampStr(inv.clientProfileId, 128);
+  else if (!includeCreatedAt) payload.clientProfileId = deleteField();
+  if (typeof inv.paymentTermsDays === 'number' && Number.isFinite(inv.paymentTermsDays)) {
+    payload.paymentTermsDays = Math.round(clampNum(inv.paymentTermsDays, 0, 365, 14));
+  }
   if (inv.paidAt) payload.paidAt = clampStr(inv.paidAt, 64);
   else if (!includeCreatedAt) payload.paidAt = deleteField();
   applyTombstone(payload, inv.deletedAt, includeCreatedAt);
+  if (includeCreatedAt) payload.createdAt = serverTimestamp();
+  return payload;
+}
+
+function buildClientProfilePayload(
+  uid: string,
+  cp: ClientProfile,
+  includeCreatedAt: boolean
+) {
+  const currency: InvoiceCurrency =
+    cp.currency === 'KES' || cp.currency === 'EUR' || cp.currency === 'GBP'
+      ? cp.currency
+      : 'USD';
+  const payload: Record<string, unknown> = {
+    ownerId: uid,
+    name: clampStr(cp.name || 'Client', 140),
+    email: clampStr(cp.email, 160),
+    platform: clampStr(cp.platform, 80),
+    currency,
+    defaultFeePercent: clampNum(cp.defaultFeePercent, 0, 99, 0),
+    defaultTaxPercent: clampNum(cp.defaultTaxPercent, 0, 80, 0),
+    defaultPaymentTermsDays: Math.round(clampNum(cp.defaultPaymentTermsDays, 0, 365, 14)),
+    paymentDetails: clampStr(cp.paymentDetails, 600),
+    notes: clampStr(cp.notes, 500),
+    updatedAt: serverTimestamp(),
+  };
+  applyTombstone(payload, cp.deletedAt, includeCreatedAt);
   if (includeCreatedAt) payload.createdAt = serverTimestamp();
   return payload;
 }
@@ -323,6 +366,8 @@ function mapPlatformDoc(d: QueryDocumentSnapshot<DocumentData>): PlatformItem {
     payoutSchedule: String(x.payoutSchedule ?? ''),
     ...(typeof x.feePercent === 'number' ? { feePercent: x.feePercent } : {}),
     ...(typeof x.holdDays === 'number' ? { holdDays: x.holdDays } : {}),
+    ...(typeof x.appliedDate === 'string' && x.appliedDate ? { appliedDate: x.appliedDate } : {}),
+    ...(typeof x.followUpDate === 'string' && x.followUpDate ? { followUpDate: x.followUpDate } : {}),
     notes: String(x.notes ?? ''),
     ...(x.deletedAt ? { deletedAt: String(x.deletedAt) } : {}),
     updatedAt: timestampToIso(x.updatedAt),
@@ -390,6 +435,41 @@ function mapInvoiceDoc(d: QueryDocumentSnapshot<DocumentData>): SavedInvoice {
     taxPercent: Number(x.taxPercent ?? 0),
     totalUsd: Number(x.totalUsd ?? 0),
     fxRateAtIssue: Number(x.fxRateAtIssue ?? 129),
+    ...(x.currency === 'USD' ||
+    x.currency === 'KES' ||
+    x.currency === 'EUR' ||
+    x.currency === 'GBP'
+      ? { currency: x.currency }
+      : {}),
+    ...(typeof x.fxRatePerUsd === 'number' ? { fxRatePerUsd: x.fxRatePerUsd } : {}),
+    ...(typeof x.clientProfileId === 'string' && x.clientProfileId
+      ? { clientProfileId: x.clientProfileId }
+      : {}),
+    ...(typeof x.paymentTermsDays === 'number'
+      ? { paymentTermsDays: x.paymentTermsDays }
+      : {}),
+    notes: String(x.notes ?? ''),
+    ...(x.deletedAt ? { deletedAt: String(x.deletedAt) } : {}),
+    updatedAt: timestampToIso(x.updatedAt),
+  };
+}
+
+function mapClientProfileDoc(d: QueryDocumentSnapshot<DocumentData>): ClientProfile {
+  const x = d.data();
+  const currency: InvoiceCurrency =
+    x.currency === 'KES' || x.currency === 'EUR' || x.currency === 'GBP'
+      ? x.currency
+      : 'USD';
+  return {
+    id: d.id,
+    name: String(x.name ?? 'Client'),
+    email: String(x.email ?? ''),
+    platform: String(x.platform ?? ''),
+    currency,
+    defaultFeePercent: Number(x.defaultFeePercent ?? 0),
+    defaultTaxPercent: Number(x.defaultTaxPercent ?? 0),
+    defaultPaymentTermsDays: Number(x.defaultPaymentTermsDays ?? 14),
+    paymentDetails: String(x.paymentDetails ?? ''),
     notes: String(x.notes ?? ''),
     ...(x.deletedAt ? { deletedAt: String(x.deletedAt) } : {}),
     updatedAt: timestampToIso(x.updatedAt),
@@ -406,6 +486,7 @@ export interface CloudWorkspaceSnapshot {
   expenses: ExpenseItem[];
   checklist: ChecklistItem[];
   invoices: SavedInvoice[];
+  clientProfiles: ClientProfile[];
 }
 
 export async function pullCloudWorkspace(uid: string): Promise<CloudWorkspaceSnapshot> {
@@ -420,6 +501,7 @@ export async function pullCloudWorkspace(uid: string): Promise<CloudWorkspaceSna
       expensesSnap,
       checklistSnap,
       invoicesSnap,
+      clientProfilesSnap,
     ] = await Promise.all([
       getDoc(doc(db, `${basePath}/settings`, 'main')),
       getDocs(query(collection(db, `${basePath}/sessions`), where('ownerId', '==', uid))),
@@ -429,6 +511,7 @@ export async function pullCloudWorkspace(uid: string): Promise<CloudWorkspaceSna
       getDocs(query(collection(db, `${basePath}/expenses`), where('ownerId', '==', uid))),
       getDocs(query(collection(db, `${basePath}/checklist`), where('ownerId', '==', uid))),
       getDocs(query(collection(db, `${basePath}/invoices`), where('ownerId', '==', uid))),
+      getDocs(query(collection(db, `${basePath}/clientProfiles`), where('ownerId', '==', uid))),
     ]);
 
     const sessions = sessionsSnap.docs.map(mapSessionDoc);
@@ -438,6 +521,7 @@ export async function pullCloudWorkspace(uid: string): Promise<CloudWorkspaceSna
     const expenses = expensesSnap.docs.map(mapExpenseDoc);
     const checklist = checklistSnap.docs.map(mapChecklistDoc);
     const invoices = invoicesSnap.docs.map(mapInvoiceDoc);
+    const clientProfiles = clientProfilesSnap.docs.map(mapClientProfileDoc);
     const settings = settingsSnap.exists()
       ? (settingsSnap.data() as Partial<AppSettings>)
       : null;
@@ -450,7 +534,8 @@ export async function pullCloudWorkspace(uid: string): Promise<CloudWorkspaceSna
         skills.length > 0 ||
         expenses.length > 0 ||
         checklist.length > 0 ||
-        invoices.length > 0
+        invoices.length > 0 ||
+        clientProfiles.length > 0
     );
 
     return {
@@ -463,6 +548,7 @@ export async function pullCloudWorkspace(uid: string): Promise<CloudWorkspaceSna
       expenses,
       checklist,
       invoices,
+      clientProfiles,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, basePath);
@@ -584,6 +670,9 @@ export function mergeCloudAndLocalWorkspace(
     invoices: mergeById(local.invoices, remote.invoices, (a, b) =>
       b.issuedDate.localeCompare(a.issuedDate)
     ),
+    clientProfiles: mergeById(local.clientProfiles, remote.clientProfiles, (a, b) =>
+      a.name.localeCompare(b.name)
+    ),
   };
 }
 
@@ -599,6 +688,7 @@ export function subscribeToCloudWorkspace(
     onExpenses: (expenses: ExpenseItem[]) => void;
     onChecklist: (checklist: ChecklistItem[]) => void;
     onInvoices: (invoices: SavedInvoice[]) => void;
+    onClientProfiles: (profiles: ClientProfile[]) => void;
     onError: (err: unknown) => void;
   }
 ): () => void {
@@ -676,6 +766,15 @@ export function subscribeToCloudWorkspace(
       },
       callbacks.onError
     ),
+    onSnapshot(
+      query(collection(db, `${basePath}/clientProfiles`), where('ownerId', '==', uid)),
+      (snap) => {
+        if (!snap.metadata.hasPendingWrites) {
+          callbacks.onClientProfiles(snap.docs.map(mapClientProfileDoc));
+        }
+      },
+      callbacks.onError
+    ),
   ];
 
   return () => {
@@ -714,6 +813,9 @@ export async function pushFullWorkspace(uid: string, state: GigHubState): Promis
   }
   for (const inv of state.invoices) {
     ops.push({ col: `${basePath}/invoices`, id: safeDocId(inv.id), data: buildInvoicePayload(uid, inv, true) });
+  }
+  for (const cp of state.clientProfiles) {
+    ops.push({ col: `${basePath}/clientProfiles`, id: safeDocId(cp.id), data: buildClientProfilePayload(uid, cp, true) });
   }
 
   try {
@@ -868,5 +970,24 @@ export async function upsertInvoiceDoc(uid: string, inv: SavedInvoice, isNew: bo
 export async function removeInvoiceDoc(uid: string, inv: SavedInvoice, deletedAtIso: string): Promise<void> {
   await safeTombstone(`users/${uid}/invoices`, safeDocId(inv.id), deletedAtIso, () =>
     buildInvoicePayload(uid, { ...inv, deletedAt: deletedAtIso }, true)
+  );
+}
+
+export async function upsertClientProfileDoc(
+  uid: string,
+  cp: ClientProfile,
+  isNew: boolean
+): Promise<void> {
+  await safeUpsert(`users/${uid}/clientProfiles`, safeDocId(cp.id), isNew, (inc) =>
+    buildClientProfilePayload(uid, cp, inc)
+  );
+}
+export async function removeClientProfileDoc(
+  uid: string,
+  cp: ClientProfile,
+  deletedAtIso: string
+): Promise<void> {
+  await safeTombstone(`users/${uid}/clientProfiles`, safeDocId(cp.id), deletedAtIso, () =>
+    buildClientProfilePayload(uid, { ...cp, deletedAt: deletedAtIso }, true)
   );
 }

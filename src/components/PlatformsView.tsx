@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  CalendarClock,
   Plus,
   ExternalLink,
   Pencil,
@@ -13,7 +14,13 @@ import {
   type PlatformItem,
   type PlatformStatus,
 } from '../types';
-import { formatUsd, makeId, sanitizeUrl } from '../utils/format';
+import {
+  formatUsd,
+  getTargetDateCue,
+  localDateKey,
+  makeId,
+  sanitizeUrl,
+} from '../utils/format';
 
 interface PlatformsViewProps {
   platforms: PlatformItem[];
@@ -30,6 +37,19 @@ const STATUS_TEXT_CLASS: Record<PlatformStatus, string> = {
   Applied: 'text-[#60A5FA]',
 };
 
+function addDaysFromToday(days: number): string {
+  const d = new Date();
+  d.setHours(12, 0, 0, 0);
+  d.setDate(d.getDate() + days);
+  return localDateKey(d);
+}
+
+const CUE_CLASS = {
+  overdue: 'text-[#FB7185] font-medium',
+  soon: 'text-[#F59E0B] font-medium',
+  normal: 'text-[#94A3B8]',
+} as const;
+
 export function PlatformsView({
   platforms,
   onAdd,
@@ -37,7 +57,7 @@ export function PlatformsView({
   onDelete,
   onStartShift,
 }: PlatformsViewProps) {
-  const [filter, setFilter] = useState<'All' | PlatformStatus>('All');
+  const [filter, setFilter] = useState<'All' | 'Follow-ups' | PlatformStatus>('All');
   const [query, setQuery] = useState('');
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -49,6 +69,8 @@ export function PlatformsView({
   const [payoutSchedule, setPayoutSchedule] = useState('');
   const [feePercent, setFeePercent] = useState('3.5');
   const [holdDays, setHoldDays] = useState('7');
+  const [appliedDate, setAppliedDate] = useState('');
+  const [followUpDate, setFollowUpDate] = useState('');
   const [notes, setNotes] = useState('');
 
   const openNew = () => {
@@ -60,6 +82,8 @@ export function PlatformsView({
     setPayoutSchedule('');
     setFeePercent('3.5');
     setHoldDays('7');
+    setAppliedDate(localDateKey());
+    setFollowUpDate(addDaysFromToday(7));
     setNotes('');
     setEditorOpen(true);
   };
@@ -73,6 +97,8 @@ export function PlatformsView({
     setPayoutSchedule(item.payoutSchedule);
     setFeePercent(item.feePercent !== undefined ? String(item.feePercent) : '');
     setHoldDays(item.holdDays !== undefined ? String(item.holdDays) : '');
+    setAppliedDate(item.appliedDate ?? '');
+    setFollowUpDate(item.followUpDate ?? '');
     setNotes(item.notes);
     setEditorOpen(true);
   };
@@ -91,6 +117,8 @@ export function PlatformsView({
       parsedHold !== undefined && Number.isFinite(parsedHold) && parsedHold >= 0 && parsedHold <= 365
         ? parsedHold
         : undefined;
+    const cleanApplied = appliedDate.trim() || undefined;
+    const cleanFollowUp = followUpDate.trim() || undefined;
     const now = new Date().toISOString();
 
     if (editingId) {
@@ -105,6 +133,8 @@ export function PlatformsView({
           payoutSchedule: payoutSchedule.trim(),
           ...(cleanFee !== undefined ? { feePercent: cleanFee } : { feePercent: undefined }),
           ...(cleanHold !== undefined ? { holdDays: cleanHold } : { holdDays: undefined }),
+          appliedDate: cleanApplied,
+          followUpDate: cleanFollowUp,
           notes: notes.trim(),
           updatedAt: now,
         });
@@ -119,6 +149,8 @@ export function PlatformsView({
         payoutSchedule: payoutSchedule.trim(),
         ...(cleanFee !== undefined ? { feePercent: cleanFee } : {}),
         ...(cleanHold !== undefined ? { holdDays: cleanHold } : {}),
+        ...(cleanApplied ? { appliedDate: cleanApplied } : {}),
+        ...(cleanFollowUp ? { followUpDate: cleanFollowUp } : {}),
         notes: notes.trim(),
         updatedAt: now,
       });
@@ -126,9 +158,32 @@ export function PlatformsView({
     setEditorOpen(false);
   };
 
+  const handleSnoozeFollowUp = (item: PlatformItem, days = 7) => {
+    const base = item.followUpDate ? new Date(`${item.followUpDate}T12:00:00`) : new Date();
+    const today = new Date();
+    today.setHours(12, 0, 0, 0);
+    const start = Number.isNaN(base.getTime()) || base < today ? today : base;
+    start.setDate(start.getDate() + days);
+    onUpdate({
+      ...item,
+      followUpDate: localDateKey(start),
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
   const q = query.trim().toLowerCase();
+  const isDueFollowUp = (p: PlatformItem) => {
+    if (p.status === 'Active' || !p.followUpDate) return false;
+    const cue = getTargetDateCue(p.followUpDate);
+    return cue !== null && (cue.tone === 'overdue' || cue.tone === 'soon');
+  };
+
   const filtered = platforms
-    .filter((p) => (filter === 'All' ? true : p.status === filter))
+    .filter((p) => {
+      if (filter === 'All') return true;
+      if (filter === 'Follow-ups') return isDueFollowUp(p);
+      return p.status === filter;
+    })
     .filter((p) => {
       if (!q) return true;
       return (
@@ -142,6 +197,13 @@ export function PlatformsView({
   const pendingCount = platforms.filter(
     (p) => p.status === 'Assessment Pending'
   ).length;
+  const dueFollowUpCount = platforms.filter(isDueFollowUp).length;
+  const overdueFollowUpCount = platforms.filter((p) => {
+    if (p.status === 'Active' || !p.followUpDate) return false;
+    return getTargetDateCue(p.followUpDate)?.tone === 'overdue';
+  }).length;
+  const conversionPct =
+    platforms.length > 0 ? Math.round((activeCount / platforms.length) * 100) : 0;
 
   return (
     <div className="flex flex-col gap-5">
@@ -152,8 +214,22 @@ export function PlatformsView({
             Platform & Application Pipeline
           </h1>
           <p className="mt-0.5 text-sm text-[#94A3B8]">
-            {activeCount} active · {pendingCount} assessment pending ·{' '}
-            {platforms.length} total tracked
+            {activeCount} active · {pendingCount} pending ·{' '}
+            <span className="font-mono tabular-nums text-[#34D399]">
+              {conversionPct}% win rate
+            </span>
+            {dueFollowUpCount > 0 && (
+              <>
+                {' · '}
+                <span
+                  className={`font-mono tabular-nums ${
+                    overdueFollowUpCount > 0 ? 'text-[#FB7185]' : 'text-[#F59E0B]'
+                  }`}
+                >
+                  {dueFollowUpCount} follow-up{dueFollowUpCount === 1 ? '' : 's'} due
+                </span>
+              </>
+            )}
           </p>
         </div>
         <button
@@ -273,6 +349,24 @@ export function PlatformsView({
               />
             </label>
             <label className="flex flex-col gap-1.5 text-xs text-[#94A3B8]">
+              <span>Applied date</span>
+              <input
+                type="date"
+                value={appliedDate}
+                onChange={(e) => setAppliedDate(e.target.value)}
+                className="h-10 rounded-lg glass-inset px-2.5 font-mono text-xs text-[#F1F5F9]"
+              />
+            </label>
+            <label className="flex flex-col gap-1.5 text-xs text-[#94A3B8]">
+              <span>Follow-up reminder date</span>
+              <input
+                type="date"
+                value={followUpDate}
+                onChange={(e) => setFollowUpDate(e.target.value)}
+                className="h-10 rounded-lg glass-inset px-2.5 font-mono text-xs text-[#F1F5F9]"
+              />
+            </label>
+            <label className="flex flex-col gap-1.5 text-xs text-[#94A3B8] sm:col-span-2">
               <span>Qualification / test notes</span>
               <input
                 type="text"
@@ -332,6 +426,22 @@ export function PlatformsView({
               {s}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => setFilter('Follow-ups')}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+              filter === 'Follow-ups'
+                ? 'bg-[#F59E0B]/20 text-[#FCD34D] border border-[#F59E0B]/40'
+                : overdueFollowUpCount > 0
+                ? 'text-[#FB7185] hover:bg-[#C81E32]/15'
+                : dueFollowUpCount > 0
+                ? 'text-[#F59E0B] hover:bg-[#F59E0B]/10'
+                : 'text-[#94A3B8] hover:text-[#F1F5F9] hover:bg-[#171D24]'
+            }`}
+          >
+            <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />
+            {dueFollowUpCount > 0 ? `Follow-ups · ${dueFollowUpCount}` : 'Follow-ups'}
+          </button>
         </div>
       </div>
 
@@ -343,7 +453,16 @@ export function PlatformsView({
           </div>
         ) : (
           <div className="divide-y divide-white/[0.07]">
-            {filtered.map((item) => (
+            {filtered.map((item) => {
+              const followUpCue =
+                item.status !== 'Active' && item.followUpDate
+                  ? getTargetDateCue(item.followUpDate)
+                  : null;
+              const isActionableCue =
+                followUpCue !== null &&
+                (followUpCue.tone === 'overdue' || followUpCue.tone === 'soon');
+
+              return (
               <div
                 key={item.id}
                 className="flex flex-col md:flex-row md:items-center justify-between gap-3 px-4 py-3.5 sm:px-5 hover:bg-white/[0.04] transition-colors"
@@ -387,9 +506,25 @@ export function PlatformsView({
                         </span>
                       </>
                     )}
+                    {followUpCue && (
+                      <>
+                        <span className="text-[#475569]" aria-hidden="true">
+                          ·
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 font-mono text-xs tabular-nums ${CUE_CLASS[followUpCue.tone]}`}
+                        >
+                          <CalendarClock className="h-3 w-3" aria-hidden="true" />
+                          {followUpCue.tone === 'normal'
+                            ? `Follow up ${item.followUpDate}`
+                            : `Follow up: ${followUpCue.label}`}
+                        </span>
+                      </>
+                    )}
                   </div>
                   <div className="mt-1 text-xs text-[#94A3B8]">
                     {item.payoutSchedule || 'Payout schedule not set'}
+                    {item.appliedDate ? ` · Applied ${item.appliedDate}` : ''}
                     {item.notes ? ` — ${item.notes}` : ''}
                   </div>
                 </div>
@@ -413,6 +548,17 @@ export function PlatformsView({
                       </option>
                     ))}
                   </select>
+
+                  {isActionableCue && (
+                    <button
+                      type="button"
+                      onClick={() => handleSnoozeFollowUp(item, 7)}
+                      title="Snooze follow-up reminder by 7 days"
+                      className="btn-press inline-flex h-8 items-center gap-1 rounded-md border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-2 text-xs font-mono text-[#FCD34D] hover:bg-[#F59E0B]/20 whitespace-nowrap"
+                    >
+                      +7d
+                    </button>
+                  )}
 
                   {item.status === 'Active' && (
                     <button
@@ -457,7 +603,8 @@ export function PlatformsView({
                   </button>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>

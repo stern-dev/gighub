@@ -1,6 +1,7 @@
 import type {
   ActiveTimerState,
   ChecklistItem,
+  ClientProfile,
   ExpenseItem,
   GigHubState,
   PayoutStatus,
@@ -97,6 +98,9 @@ export function loadState(): GigHubState {
       invoices: Array.isArray(parsed.invoices)
         ? (parsed.invoices as SavedInvoice[])
         : [],
+      clientProfiles: Array.isArray(parsed.clientProfiles)
+        ? (parsed.clientProfiles as ClientProfile[])
+        : [],
       timer:
         parsed.timer && typeof parsed.timer === 'object'
           ? { ...createIdleTimer(), ...parsed.timer }
@@ -181,6 +185,9 @@ export function validateImportedBackup(data: unknown): GigHubState {
     expenses: Array.isArray(obj.expenses) ? (obj.expenses as ExpenseItem[]) : [],
     checklist: Array.isArray(obj.checklist) ? (obj.checklist as ChecklistItem[]) : seed.checklist,
     invoices: Array.isArray(obj.invoices) ? (obj.invoices as SavedInvoice[]) : [],
+    clientProfiles: Array.isArray(obj.clientProfiles)
+      ? (obj.clientProfiles as ClientProfile[])
+      : [],
     timer:
       obj.timer && typeof obj.timer === 'object'
         ? { ...createIdleTimer(), ...obj.timer }

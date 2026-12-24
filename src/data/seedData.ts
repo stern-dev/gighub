@@ -422,6 +422,7 @@ Date verified: ${new Date().toISOString().slice(0, 10)}`,
       },
     ],
     invoices: [],
+    clientProfiles: [],
     timer: {
       status: 'idle',
       platform: 'DataAnnotation',

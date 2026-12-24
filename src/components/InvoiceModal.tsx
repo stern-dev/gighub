@@ -7,14 +7,19 @@ import {
   Pencil,
   Plus,
   Printer,
+  RefreshCw,
   Save,
   Trash2,
+  UserPlus,
   X,
 } from 'lucide-react';
 import {
+  INVOICE_CURRENCIES,
   INVOICE_STATUSES,
   INVOICE_STATUS_LABEL,
   type AppSettings,
+  type ClientProfile,
+  type InvoiceCurrency,
   type InvoiceLineItem,
   type InvoiceStatus,
   type PlatformItem,
@@ -28,6 +33,7 @@ import {
   localDateKey,
   makeId,
 } from '../utils/format';
+import { formatInvoiceMoney, getRatePerUsd } from '../utils/fx';
 import { copyToClipboard } from '../utils/storage';
 
 interface InvoiceModalProps {
@@ -36,7 +42,10 @@ interface InvoiceModalProps {
   sessions: SessionLog[];
   platforms: PlatformItem[];
   invoices: SavedInvoice[];
+  clientProfiles: ClientProfile[];
   settings: AppSettings;
+  syncingFx?: boolean;
+  onSyncFx?: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onSaveInvoice: (invoice: SavedInvoice, isNew: boolean) => void;
   onUpdateInvoiceStatus: (
@@ -45,6 +54,8 @@ interface InvoiceModalProps {
     markSessionsPaid?: boolean
   ) => void;
   onDeleteInvoice: (id: string) => void;
+  onSaveClientProfile: (profile: ClientProfile, isNew: boolean) => void;
+  onDeleteClientProfile: (id: string) => void;
   onToast: (text: string, tone?: 'success' | 'warning' | 'info') => void;
 }
 
@@ -77,11 +88,16 @@ export function InvoiceModal({
   sessions,
   platforms,
   invoices,
+  clientProfiles,
   settings,
+  syncingFx = false,
+  onSyncFx,
   onUpdateSettings,
   onSaveInvoice,
   onUpdateInvoiceStatus,
   onDeleteInvoice,
+  onSaveClientProfile,
+  onDeleteClientProfile,
   onToast,
 }: InvoiceModalProps) {
   const sessionPlatforms = useMemo(
@@ -104,9 +120,14 @@ export function InvoiceModal({
   const [editingNumber, setEditingNumber] = useState<string | null>(null);
 
   const todayKey = localDateKey();
+  const [selectedProfileId, setSelectedProfileId] = useState<string>('');
   const [selectedPlatform, setSelectedPlatform] = useState<string>('All');
   const [onlyUnpaid, setOnlyUnpaid] = useState(true);
   const [clientName, setClientName] = useState('');
+  const [clientEmail, setClientEmail] = useState('');
+  const [currency, setCurrency] = useState<InvoiceCurrency>('USD');
+  const [fxRatePerUsd, setFxRatePerUsd] = useState<number>(1);
+  const [paymentTermsDays, setPaymentTermsDays] = useState<number>(14);
   const [issuedDate, setIssuedDate] = useState(todayKey);
   const [dueDate, setDueDate] = useState(() => addDaysKey(todayKey, 14));
   const [status, setStatus] = useState<InvoiceStatus>('draft');
@@ -121,14 +142,78 @@ export function InvoiceModal({
 
   // Sync platform default fee when switching platform in new invoice builder
   useEffect(() => {
-    if (editingId) return;
+    if (editingId || selectedProfileId) return;
     if (selectedPlatform !== 'All') {
       const matched = platformFeeMap.get(selectedPlatform.toLowerCase());
       if (typeof matched === 'number') {
         setFeePercent(matched);
       }
     }
-  }, [selectedPlatform, platformFeeMap, editingId]);
+  }, [selectedPlatform, platformFeeMap, editingId, selectedProfileId]);
+
+  const handleCurrencyChange = (nextCurrency: InvoiceCurrency) => {
+    setCurrency(nextCurrency);
+    setFxRatePerUsd(getRatePerUsd(nextCurrency, settings.usdToKes, settings.fxRates));
+  };
+
+  const applyClientProfile = (profileId: string) => {
+    setSelectedProfileId(profileId);
+    if (!profileId) return;
+    const profile = clientProfiles.find((cp) => cp.id === profileId);
+    if (!profile) return;
+    setClientName(profile.name);
+    setClientEmail(profile.email || '');
+    if (profile.platform) {
+      setLoadedSessionIds(null);
+      setSelectedPlatform(profile.platform);
+    }
+    setCurrency(profile.currency);
+    setFxRatePerUsd(getRatePerUsd(profile.currency, settings.usdToKes, settings.fxRates));
+    setFeePercent(profile.defaultFeePercent);
+    setTaxPercent(profile.defaultTaxPercent);
+    const terms = Math.max(0, profile.defaultPaymentTermsDays || 14);
+    setPaymentTermsDays(terms);
+    setDueDate(addDaysKey(issuedDate, terms));
+    if (profile.notes) setNotes(profile.notes);
+    if (profile.paymentDetails) {
+      onUpdateSettings({ invoicePaymentDetails: profile.paymentDetails });
+    }
+    onToast(`Loaded client profile: ${profile.name}`, 'info');
+  };
+
+  const handleSaveProfile = () => {
+    const cleanName = clientName.trim();
+    if (!cleanName) {
+      onToast('Enter a client name before saving a profile', 'warning');
+      return;
+    }
+    const existing = selectedProfileId
+      ? clientProfiles.find((cp) => cp.id === selectedProfileId)
+      : undefined;
+    const isNew = !existing;
+    const terms = Math.max(0, Math.min(365, Math.round(Number(paymentTermsDays) || 0)));
+    const profile: ClientProfile = {
+      id: existing ? existing.id : makeId('cli'),
+      name: cleanName,
+      email: clientEmail.trim(),
+      platform: selectedPlatform === 'All' ? '' : selectedPlatform,
+      currency,
+      defaultFeePercent: Math.max(0, Math.min(99, Number(feePercent) || 0)),
+      defaultTaxPercent: Math.max(0, Math.min(80, Number(taxPercent) || 0)),
+      defaultPaymentTermsDays: terms,
+      paymentDetails: settings.invoicePaymentDetails,
+      notes: notes.trim(),
+      updatedAt: new Date().toISOString(),
+    };
+    onSaveClientProfile(profile, isNew);
+    setSelectedProfileId(profile.id);
+  };
+
+  const handleDeleteProfile = () => {
+    if (!selectedProfileId) return;
+    onDeleteClientProfile(selectedProfileId);
+    setSelectedProfileId('');
+  };
 
   if (!open) return null;
 
@@ -159,7 +244,21 @@ export function InvoiceModal({
     0,
     Math.round((subtotalUsd - feeAmountUsd - taxAmountUsd) * 100) / 100
   );
-  const totalKes = totalUsd * settings.usdToKes;
+
+  const safeRatePerUsd =
+    currency === 'USD'
+      ? 1
+      : Number.isFinite(fxRatePerUsd) && fxRatePerUsd > 0
+      ? fxRatePerUsd
+      : getRatePerUsd(currency, settings.usdToKes, settings.fxRates);
+
+  const toInvoiceAmount = (usd: number) => usd * safeRatePerUsd;
+  const subtotalDisplay = toInvoiceAmount(subtotalUsd);
+  const feeAmountDisplay = toInvoiceAmount(feeAmountUsd);
+  const taxAmountDisplay = toInvoiceAmount(taxAmountUsd);
+  const totalDisplay = toInvoiceAmount(totalUsd);
+  const totalKes =
+    currency === 'KES' ? totalDisplay : totalUsd * settings.usdToKes;
 
   const invoiceNumber = editingNumber ?? `GH-${settings.nextInvoiceSeq}`;
   const resolvedClient =
@@ -176,10 +275,15 @@ export function InvoiceModal({
     const tk = localDateKey();
     setEditingId(null);
     setEditingNumber(null);
+    setSelectedProfileId('');
     setLoadedSessionIds(null);
     setSelectedPlatform('All');
     setOnlyUnpaid(true);
     setClientName('');
+    setClientEmail('');
+    setCurrency('USD');
+    setFxRatePerUsd(1);
+    setPaymentTermsDays(14);
     setIssuedDate(tk);
     setDueDate(addDaysKey(tk, 14));
     setStatus('draft');
@@ -190,10 +294,23 @@ export function InvoiceModal({
   };
 
   const loadInvoiceIntoBuilder = (inv: SavedInvoice) => {
+    const invCur: InvoiceCurrency = inv.currency ?? 'USD';
     setEditingId(inv.id);
     setEditingNumber(inv.invoiceNumber);
+    setSelectedProfileId(inv.clientProfileId ?? '');
     setSelectedPlatform(inv.platform || 'All');
     setClientName(inv.clientName);
+    const matchedProfile = inv.clientProfileId
+      ? clientProfiles.find((cp) => cp.id === inv.clientProfileId)
+      : undefined;
+    setClientEmail(matchedProfile?.email ?? '');
+    setCurrency(invCur);
+    setFxRatePerUsd(
+      typeof inv.fxRatePerUsd === 'number' && inv.fxRatePerUsd > 0
+        ? inv.fxRatePerUsd
+        : getRatePerUsd(invCur, inv.fxRateAtIssue || settings.usdToKes, settings.fxRates)
+    );
+    setPaymentTermsDays(inv.paymentTermsDays ?? 14);
     setIssuedDate(inv.issuedDate);
     setDueDate(inv.dueDate);
     setStatus(inv.status);
@@ -254,7 +371,11 @@ export function InvoiceModal({
       feePercent: safeFee,
       taxPercent: safeTax,
       totalUsd,
-      fxRateAtIssue: settings.usdToKes,
+      fxRateAtIssue: currency === 'KES' ? safeRatePerUsd : settings.usdToKes,
+      currency,
+      fxRatePerUsd: safeRatePerUsd,
+      ...(selectedProfileId ? { clientProfileId: selectedProfileId } : {}),
+      paymentTermsDays: Math.max(0, Math.min(365, Math.round(Number(paymentTermsDays) || 0))),
       notes: notes.trim(),
       updatedAt: nowIso,
     };
@@ -268,12 +389,12 @@ export function InvoiceModal({
 
   const buildMarkdownSummary = () => {
     const lines = [
-      `# Invoice ${invoiceNumber} (${INVOICE_STATUS_LABEL[status]})`,
+      `# Invoice ${invoiceNumber} (${INVOICE_STATUS_LABEL[status]} · ${currency})`,
       `Issued: ${formatReadableDate(issuedDate)} · Due: ${formatReadableDate(dueDate)}`,
       `From: ${settings.invoiceSenderName || 'Freelancer'}${
         settings.invoiceSenderEmail ? ` <${settings.invoiceSenderEmail}>` : ''
       }`,
-      `To: ${resolvedClient}`,
+      `To: ${resolvedClient}${clientEmail.trim() ? ` <${clientEmail.trim()}>` : ''}`,
       '',
       '## Line Items',
       ...filteredSessions.map((s) => {
@@ -283,26 +404,43 @@ export function InvoiceModal({
         });
         const detail =
           s.payMode === 'per-task'
-            ? `${s.taskCount} task${s.taskCount === 1 ? '' : 's'} @ ${formatUsd(s.rateUsd)}`
-            : `${formatDurationCompact(s.activeSeconds)} @ ${formatUsd(s.rateUsd)}/hr`;
+            ? `${s.taskCount} task${s.taskCount === 1 ? '' : 's'} @ ${formatInvoiceMoney(
+                toInvoiceAmount(s.rateUsd),
+                currency
+              )}`
+            : `${formatDurationCompact(s.activeSeconds)} @ ${formatInvoiceMoney(
+                toInvoiceAmount(s.rateUsd),
+                currency
+              )}/hr`;
         return `- ${d} · ${s.platform} (${s.taskType}) — ${detail}${
           s.note ? ` · ${s.note}` : ''
-        } : **${formatUsd(s.earnedUsd)}**`;
+        } : **${formatInvoiceMoney(toInvoiceAmount(s.earnedUsd), currency)}**`;
       }),
       ...customLines
         .filter((l) => l.description.trim() || l.rateUsd > 0)
         .map(
           (l) =>
-            `- ${l.description.trim() || 'Item'} — ${l.quantity} @ ${formatUsd(
-              l.rateUsd
-            )} : **${formatUsd(l.quantity * l.rateUsd)}**`
+            `- ${l.description.trim() || 'Item'} — ${l.quantity} @ ${formatInvoiceMoney(
+              toInvoiceAmount(l.rateUsd),
+              currency
+            )} : **${formatInvoiceMoney(
+              toInvoiceAmount(l.quantity * l.rateUsd),
+              currency
+            )}**`
         ),
       '',
-      `Subtotal: ${formatUsd(subtotalUsd)}`,
-      safeFee > 0 ? `Platform Fee (${safeFee}%): -${formatUsd(feeAmountUsd)}` : '',
-      safeTax > 0 ? `Withholding / Tax (${safeTax}%): -${formatUsd(taxAmountUsd)}` : '',
-      `Total Due (USD): **${formatUsd(totalUsd)}**`,
-      `Estimated KES (@ ${settings.usdToKes.toFixed(2)}): **${formatKes(totalKes)}**`,
+      `Subtotal: ${formatInvoiceMoney(subtotalDisplay, currency)}`,
+      safeFee > 0
+        ? `Platform Fee (${safeFee}%): -${formatInvoiceMoney(feeAmountDisplay, currency)}`
+        : '',
+      safeTax > 0
+        ? `Withholding / Tax (${safeTax}%): -${formatInvoiceMoney(taxAmountDisplay, currency)}`
+        : '',
+      `Total Due (${currency}): **${formatInvoiceMoney(totalDisplay, currency)}**`,
+      currency !== 'USD' ? `USD Equivalent: ${formatUsd(totalUsd)}` : '',
+      currency !== 'KES'
+        ? `Estimated KES (@ ${settings.usdToKes.toFixed(2)}): **${formatKes(totalKes)}**`
+        : '',
       notes.trim() ? `\nNotes:\n${notes.trim()}` : '',
       settings.invoicePaymentDetails
         ? `\nPayment Details:\n${settings.invoicePaymentDetails}`
@@ -456,10 +594,19 @@ export function InvoiceModal({
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
                         <div className="text-right mr-1">
                           <div className="font-mono text-sm font-semibold text-[#34D399] tabular-nums">
-                            {formatUsd(inv.totalUsd)}
+                            {(() => {
+                              const invCur: InvoiceCurrency = inv.currency ?? 'USD';
+                              const invRate =
+                                typeof inv.fxRatePerUsd === 'number' && inv.fxRatePerUsd > 0
+                                  ? inv.fxRatePerUsd
+                                  : getRatePerUsd(invCur, inv.fxRateAtIssue, settings.fxRates);
+                              return formatInvoiceMoney(inv.totalUsd * invRate, invCur);
+                            })()}
                           </div>
                           <div className="font-mono text-[11px] text-[#64748B] tabular-nums">
-                            {formatKes(inv.totalUsd * inv.fxRateAtIssue)}
+                            {(inv.currency ?? 'USD') === 'KES'
+                              ? formatUsd(inv.totalUsd)
+                              : formatKes(inv.totalUsd * inv.fxRateAtIssue)}
                           </div>
                         </div>
 
@@ -529,7 +676,96 @@ export function InvoiceModal({
         <div className={tab === 'history' ? 'hidden print:block' : 'block'}>
           {/* Controls (hidden when printing) */}
           <div className="print:hidden border-b border-white/[0.08] px-5 py-4 flex flex-col gap-3">
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            {/* Client Profiles & Multi-Currency Bar */}
+            <div className="flex flex-wrap items-end justify-between gap-3 rounded-lg border border-white/[0.08] bg-white/[0.025] p-3">
+              <div className="flex flex-wrap items-end gap-2 flex-1 min-w-[220px]">
+                <label className="flex flex-col gap-1 text-[11px] text-[#94A3B8] min-w-[180px] flex-1 max-w-[260px]">
+                  <span>Saved client profile</span>
+                  <select
+                    value={selectedProfileId}
+                    onChange={(e) => applyClientProfile(e.target.value)}
+                    className="h-8 rounded-md glass-inset px-2 text-xs text-[#F8FAFC]"
+                  >
+                    <option value="">— Custom / one-off client —</option>
+                    {clientProfiles.map((cp) => (
+                      <option key={cp.id} value={cp.id}>
+                        {cp.name} ({cp.currency} · Net {cp.defaultPaymentTermsDays}d)
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  onClick={handleSaveProfile}
+                  className="btn-press inline-flex h-8 items-center gap-1.5 rounded-md border border-[#00A859]/45 bg-[#00A859]/12 px-2.5 text-[11px] font-medium text-[#34D399] hover:bg-[#00A859]/22 whitespace-nowrap"
+                >
+                  <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                  {selectedProfileId ? 'Update Profile' : 'Save Profile'}
+                </button>
+                {selectedProfileId && (
+                  <button
+                    type="button"
+                    onClick={handleDeleteProfile}
+                    aria-label="Delete selected client profile"
+                    className="btn-press inline-flex h-8 w-8 items-center justify-center rounded-md border border-white/[0.1] text-[#64748B] hover:text-[#FB7185] hover:bg-[#C81E32]/15"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-end gap-2">
+                <div className="flex flex-col gap-1 text-[11px] text-[#94A3B8]">
+                  <span>Currency</span>
+                  <div className="inline-flex rounded-md border border-white/[0.1] bg-black/35 p-0.5">
+                    {INVOICE_CURRENCIES.map((cur) => (
+                      <button
+                        key={cur}
+                        type="button"
+                        onClick={() => handleCurrencyChange(cur)}
+                        className={`btn-press rounded px-2 py-1 font-mono text-[11px] font-medium transition-colors ${
+                          currency === cur
+                            ? 'bg-[#00A859] text-[#F8FAFC]'
+                            : 'text-[#94A3B8] hover:text-[#F8FAFC]'
+                        }`}
+                      >
+                        {cur}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {currency !== 'USD' && (
+                  <label className="flex flex-col gap-1 text-[11px] text-[#94A3B8]">
+                    <span>1 USD = {currency}</span>
+                    <input
+                      type="number"
+                      min="0.01"
+                      step={currency === 'KES' ? '0.1' : '0.001'}
+                      value={safeRatePerUsd}
+                      onChange={(e) => {
+                        const v = parseFloat(e.target.value);
+                        if (Number.isFinite(v) && v > 0) setFxRatePerUsd(v);
+                      }}
+                      className="h-8 w-24 rounded-md glass-inset px-2 font-mono text-xs text-[#F8FAFC]"
+                    />
+                  </label>
+                )}
+                {onSyncFx && (
+                  <button
+                    type="button"
+                    onClick={onSyncFx}
+                    disabled={syncingFx}
+                    title="Sync live USD, KES, EUR, and GBP exchange rates"
+                    className="btn-press inline-flex h-8 items-center gap-1 rounded-md border border-white/[0.1] bg-white/[0.04] px-2 text-[11px] text-[#CBD5E1] hover:text-[#F8FAFC] disabled:opacity-40"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${syncingFx ? 'animate-spin' : ''}`} />
+                    FX
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
               <label className="flex flex-col gap-1 text-xs text-[#94A3B8]">
                 <span>Platform filter</span>
                 <select
@@ -559,11 +795,27 @@ export function InvoiceModal({
                 />
               </label>
               <label className="flex flex-col gap-1 text-xs text-[#94A3B8]">
+                <span>Client email</span>
+                <input
+                  type="email"
+                  value={clientEmail}
+                  onChange={(e) => setClientEmail(e.target.value)}
+                  placeholder="billing@client.com"
+                  className="h-9 rounded-lg glass-inset px-2.5 text-xs text-[#F8FAFC]"
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-xs text-[#94A3B8]">
                 <span>Issued date</span>
                 <input
                   type="date"
                   value={issuedDate}
-                  onChange={(e) => setIssuedDate(e.target.value)}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setIssuedDate(next);
+                    if (next) {
+                      setDueDate(addDaysKey(next, Math.max(0, paymentTermsDays)));
+                    }
+                  }}
                   className="h-9 rounded-lg glass-inset px-2.5 text-xs text-[#F8FAFC]"
                 />
               </label>
@@ -578,7 +830,7 @@ export function InvoiceModal({
               </label>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 items-end">
+            <div className="grid grid-cols-2 sm:grid-cols-6 gap-3 items-end">
               <label className="flex flex-col gap-1 text-xs text-[#94A3B8]">
                 <span>Status</span>
                 <select
@@ -592,6 +844,22 @@ export function InvoiceModal({
                     </option>
                   ))}
                 </select>
+              </label>
+              <label className="flex flex-col gap-1 text-xs text-[#94A3B8]">
+                <span>Terms (days)</span>
+                <input
+                  type="number"
+                  min="0"
+                  max="365"
+                  step="1"
+                  value={paymentTermsDays}
+                  onChange={(e) => {
+                    const days = Math.max(0, Math.min(365, parseInt(e.target.value, 10) || 0));
+                    setPaymentTermsDays(days);
+                    setDueDate(addDaysKey(issuedDate, days));
+                  }}
+                  className="h-9 rounded-lg glass-inset px-2.5 font-mono text-xs text-[#F8FAFC]"
+                />
               </label>
               <label className="flex flex-col gap-1 text-xs text-[#94A3B8]">
                 <span>Fee %</span>
@@ -768,6 +1036,9 @@ export function InvoiceModal({
               <div className="py-4 text-xs text-slate-600">
                 <span className="font-medium text-slate-500">Bill to: </span>
                 <span className="font-semibold text-[#0F172A]">{resolvedClient}</span>
+                {clientEmail.trim() && (
+                  <span className="ml-2 text-slate-500">&lt;{clientEmail.trim()}&gt;</span>
+                )}
               </div>
 
               {!hasContent ? (
@@ -781,8 +1052,8 @@ export function InvoiceModal({
                       <th className="py-2 pr-3">Date</th>
                       <th className="py-2 px-2">Description</th>
                       <th className="py-2 px-2 text-right">Qty / Time</th>
-                      <th className="py-2 px-2 text-right">Rate</th>
-                      <th className="py-2 pl-2 text-right">Amount</th>
+                      <th className="py-2 px-2 text-right">Rate ({currency})</th>
+                      <th className="py-2 pl-2 text-right">Amount ({currency})</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
@@ -808,11 +1079,11 @@ export function InvoiceModal({
                             : formatDurationCompact(s.activeSeconds)}
                         </td>
                         <td className="py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap">
-                          {formatUsd(s.rateUsd)}
+                          {formatInvoiceMoney(toInvoiceAmount(s.rateUsd), currency)}
                           {s.payMode === 'hourly' ? '/h' : ''}
                         </td>
                         <td className="py-2.5 pl-2 text-right font-mono font-semibold tabular-nums whitespace-nowrap">
-                          {formatUsd(s.earnedUsd)}
+                          {formatInvoiceMoney(toInvoiceAmount(s.earnedUsd), currency)}
                         </td>
                       </tr>
                     ))}
@@ -830,10 +1101,13 @@ export function InvoiceModal({
                             {l.quantity}
                           </td>
                           <td className="py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap">
-                            {formatUsd(l.rateUsd)}
+                            {formatInvoiceMoney(toInvoiceAmount(l.rateUsd), currency)}
                           </td>
                           <td className="py-2.5 pl-2 text-right font-mono font-semibold tabular-nums whitespace-nowrap">
-                            {formatUsd(l.quantity * l.rateUsd)}
+                            {formatInvoiceMoney(
+                              toInvoiceAmount(l.quantity * l.rateUsd),
+                              currency
+                            )}
                           </td>
                         </tr>
                       ))}
@@ -857,33 +1131,40 @@ export function InvoiceModal({
                   )}
                 </div>
 
-                <div className="text-right text-xs space-y-1 min-w-[200px]">
+                <div className="text-right text-xs space-y-1 min-w-[220px]">
                   <div className="flex justify-between gap-4 text-slate-500 font-mono tabular-nums">
                     <span>
                       Subtotal
                       {totalSeconds > 0 ? ` (${formatDurationCompact(totalSeconds)})` : ''}
                     </span>
-                    <span>{formatUsd(subtotalUsd)}</span>
+                    <span>{formatInvoiceMoney(subtotalDisplay, currency)}</span>
                   </div>
                   {safeFee > 0 && (
                     <div className="flex justify-between gap-4 text-slate-500 font-mono tabular-nums">
                       <span>Platform fee ({safeFee}%)</span>
-                      <span>−{formatUsd(feeAmountUsd)}</span>
+                      <span>−{formatInvoiceMoney(feeAmountDisplay, currency)}</span>
                     </div>
                   )}
                   {safeTax > 0 && (
                     <div className="flex justify-between gap-4 text-slate-500 font-mono tabular-nums">
                       <span>Tax / WHT ({safeTax}%)</span>
-                      <span>−{formatUsd(taxAmountUsd)}</span>
+                      <span>−{formatInvoiceMoney(taxAmountDisplay, currency)}</span>
                     </div>
                   )}
                   <div className="border-t border-slate-200 pt-2">
                     <div className="font-mono text-2xl font-bold text-[#008751] tabular-nums">
-                      {formatUsd(totalUsd)}
+                      {formatInvoiceMoney(totalDisplay, currency)}
                     </div>
-                    <div className="mt-0.5 font-mono text-xs text-slate-500 tabular-nums">
-                      ≈ {formatKes(totalKes)} (@ {settings.usdToKes.toFixed(2)} KES)
-                    </div>
+                    {currency !== 'USD' && (
+                      <div className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums">
+                        ≈ {formatUsd(totalUsd)} USD (1 USD = {safeRatePerUsd} {currency})
+                      </div>
+                    )}
+                    {currency !== 'KES' && (
+                      <div className="mt-0.5 font-mono text-xs text-slate-500 tabular-nums">
+                        ≈ {formatKes(totalKes)} (@ {settings.usdToKes.toFixed(2)} KES)
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>

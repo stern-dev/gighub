@@ -148,6 +148,8 @@ export interface PlatformItem {
   payoutSchedule: string;
   feePercent?: number;
   holdDays?: number;
+  appliedDate?: string; // YYYY-MM-DD
+  followUpDate?: string; // YYYY-MM-DD
   notes: string;
   updatedAt: string; // ISO
   deletedAt?: string;
@@ -187,6 +189,32 @@ export interface ChecklistItem {
   deletedAt?: string;
 }
 
+export type InvoiceCurrency = 'USD' | 'KES' | 'EUR' | 'GBP';
+
+export const INVOICE_CURRENCIES: InvoiceCurrency[] = ['USD', 'KES', 'EUR', 'GBP'];
+
+export const CURRENCY_SYMBOL: Record<InvoiceCurrency, string> = {
+  USD: '$',
+  KES: 'KES ',
+  EUR: '€',
+  GBP: '£',
+};
+
+export interface ClientProfile {
+  id: string;
+  name: string;
+  email: string;
+  platform: string;
+  currency: InvoiceCurrency;
+  defaultFeePercent: number;
+  defaultTaxPercent: number;
+  defaultPaymentTermsDays: number;
+  paymentDetails: string;
+  notes: string;
+  updatedAt: string; // ISO
+  deletedAt?: string;
+}
+
 export type InvoiceStatus = 'draft' | 'sent' | 'paid';
 
 export const INVOICE_STATUSES: InvoiceStatus[] = ['draft', 'sent', 'paid'];
@@ -220,13 +248,24 @@ export interface SavedInvoice {
   taxPercent: number;
   totalUsd: number;
   fxRateAtIssue: number;
+  currency?: InvoiceCurrency;
+  fxRatePerUsd?: number; // units of `currency` per 1 USD (1 for USD, e.g. 0.92 for EUR, 129 for KES)
+  clientProfileId?: string;
+  paymentTermsDays?: number;
   notes: string;
   updatedAt: string; // ISO
   deletedAt?: string;
 }
 
+export interface FxRatesCache {
+  KES: number;
+  EUR: number;
+  GBP: number;
+}
+
 export interface AppSettings {
   usdToKes: number;
+  fxRates?: FxRatesCache;
   fxLastSyncedAt?: string; // ISO
   dailyGoalUsd: number;
   weeklyGoalUsd: number;
@@ -276,5 +315,6 @@ export interface GigHubState {
   expenses: ExpenseItem[];
   checklist: ChecklistItem[];
   invoices: SavedInvoice[];
+  clientProfiles: ClientProfile[];
   timer: ActiveTimerState;
 }

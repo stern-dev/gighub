@@ -113,6 +113,8 @@ service cloud.firestore {
         && data.payoutSchedule is string && data.payoutSchedule.size() <= 160
         && (!('feePercent' in data) || isBoundedNumber(data.feePercent, 0, 99))
         && (!('holdDays' in data) || isBoundedNumber(data.holdDays, 0, 365))
+        && isOptionalString(data, 'appliedDate', 32)
+        && isOptionalString(data, 'followUpDate', 32)
         && data.notes is string && data.notes.size() <= 500
         && isOptionalString(data, 'deletedAt', 64)
         && data.createdAt is timestamp
@@ -184,7 +186,30 @@ service cloud.firestore {
         && isBoundedNumber(data.taxPercent, 0, 80)
         && isBoundedNumber(data.totalUsd, 0, 10000000)
         && isBoundedNumber(data.fxRateAtIssue, 0.01, 10000)
+        && (!('currency' in data) || (data.currency is string && data.currency in ['USD', 'KES', 'EUR', 'GBP']))
+        && (!('fxRatePerUsd' in data) || isBoundedNumber(data.fxRatePerUsd, 0.0001, 100000))
+        && isOptionalString(data, 'clientProfileId', 128)
+        && (!('paymentTermsDays' in data) || isBoundedNumber(data.paymentTermsDays, 0, 365))
         && data.notes is string && data.notes.size() <= 600
+        && isOptionalString(data, 'deletedAt', 64)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: ClientProfile
+    function isValidClientProfile(data, userId) {
+      return data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+        && data.email is string && data.email.size() <= 160
+        && data.platform is string && data.platform.size() <= 80
+        && data.currency is string && data.currency in ['USD', 'KES', 'EUR', 'GBP']
+        && isBoundedNumber(data.defaultFeePercent, 0, 99)
+        && isBoundedNumber(data.defaultTaxPercent, 0, 80)
+        && isBoundedNumber(data.defaultPaymentTermsDays, 0, 365)
+        && data.paymentDetails is string && data.paymentDetails.size() <= 600
+        && data.notes is string && data.notes.size() <= 500
         && isOptionalString(data, 'deletedAt', 64)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -263,7 +288,7 @@ service cloud.firestore {
         && isOwner(userId)
         && isValidPlatformItem(incoming(), userId)
         && incoming().keys().hasAll(['ownerId', 'name', 'status', 'portalUrl', 'defaultRateUsd', 'payoutSchedule', 'notes', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['ownerId', 'name', 'status', 'portalUrl', 'defaultRateUsd', 'payoutSchedule', 'feePercent', 'holdDays', 'notes', 'deletedAt', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'name', 'status', 'portalUrl', 'defaultRateUsd', 'payoutSchedule', 'feePercent', 'holdDays', 'appliedDate', 'followUpDate', 'notes', 'deletedAt', 'createdAt', 'updatedAt'])
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(userId) && isValidId(platformId)
@@ -275,7 +300,8 @@ service cloud.firestore {
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['deletedAt', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
-          || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'status', 'portalUrl', 'defaultRateUsd', 'payoutSchedule', 'feePercent', 'holdDays', 'notes', 'deletedAt', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['followUpDate', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'status', 'portalUrl', 'defaultRateUsd', 'payoutSchedule', 'feePercent', 'holdDays', 'appliedDate', 'followUpDate', 'notes', 'deletedAt', 'updatedAt'])
         );
       allow delete: if isValidId(userId) && isValidId(platformId) && isOwner(userId);
     }
@@ -358,7 +384,7 @@ service cloud.firestore {
         && isOwner(userId)
         && isValidSavedInvoice(incoming(), userId)
         && incoming().keys().hasAll(['ownerId', 'invoiceNumber', 'clientName', 'platform', 'issuedDate', 'dueDate', 'status', 'sessionIds', 'customLines', 'subtotalUsd', 'feePercent', 'taxPercent', 'totalUsd', 'fxRateAtIssue', 'notes', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['ownerId', 'invoiceNumber', 'clientName', 'platform', 'issuedDate', 'dueDate', 'status', 'paidAt', 'sessionIds', 'customLines', 'subtotalUsd', 'feePercent', 'taxPercent', 'totalUsd', 'fxRateAtIssue', 'notes', 'deletedAt', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'invoiceNumber', 'clientName', 'platform', 'issuedDate', 'dueDate', 'status', 'paidAt', 'sessionIds', 'customLines', 'subtotalUsd', 'feePercent', 'taxPercent', 'totalUsd', 'fxRateAtIssue', 'currency', 'fxRatePerUsd', 'clientProfileId', 'paymentTermsDays', 'notes', 'deletedAt', 'createdAt', 'updatedAt'])
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(userId) && isValidId(invoiceId)
@@ -370,9 +396,32 @@ service cloud.firestore {
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['deletedAt', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paidAt', 'updatedAt'])
-          || incoming().diff(existing()).affectedKeys().hasOnly(['invoiceNumber', 'clientName', 'platform', 'issuedDate', 'dueDate', 'status', 'paidAt', 'sessionIds', 'customLines', 'subtotalUsd', 'feePercent', 'taxPercent', 'totalUsd', 'fxRateAtIssue', 'notes', 'deletedAt', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['invoiceNumber', 'clientName', 'platform', 'issuedDate', 'dueDate', 'status', 'paidAt', 'sessionIds', 'customLines', 'subtotalUsd', 'feePercent', 'taxPercent', 'totalUsd', 'fxRateAtIssue', 'currency', 'fxRatePerUsd', 'clientProfileId', 'paymentTermsDays', 'notes', 'deletedAt', 'updatedAt'])
         );
       allow delete: if isValidId(userId) && isValidId(invoiceId) && isOwner(userId);
+    }
+
+    match /users/{userId}/clientProfiles/{profileId} {
+      allow get: if isValidId(userId) && isValidId(profileId) && isOwner(userId);
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(userId) && isValidId(profileId)
+        && isOwner(userId)
+        && isValidClientProfile(incoming(), userId)
+        && incoming().keys().hasAll(['ownerId', 'name', 'email', 'platform', 'currency', 'defaultFeePercent', 'defaultTaxPercent', 'defaultPaymentTermsDays', 'paymentDetails', 'notes', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'name', 'email', 'platform', 'currency', 'defaultFeePercent', 'defaultTaxPercent', 'defaultPaymentTermsDays', 'paymentDetails', 'notes', 'deletedAt', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isValidId(profileId)
+        && isOwner(userId)
+        && isValidClientProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['deletedAt', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'platform', 'currency', 'defaultFeePercent', 'defaultTaxPercent', 'defaultPaymentTermsDays', 'paymentDetails', 'notes', 'deletedAt', 'updatedAt'])
+        );
+      allow delete: if isValidId(userId) && isValidId(profileId) && isOwner(userId);
     }
   }
 }

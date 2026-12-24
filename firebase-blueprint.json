@@ -126,6 +126,8 @@
         "payoutSchedule": { "type": "string", "maxLength": 160 },
         "feePercent": { "type": "number" },
         "holdDays": { "type": "number" },
+        "appliedDate": { "type": "string", "maxLength": 32 },
+        "followUpDate": { "type": "string", "maxLength": 32 },
         "notes": { "type": "string", "maxLength": 500 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" },
@@ -241,6 +243,10 @@
         "taxPercent": { "type": "number" },
         "totalUsd": { "type": "number" },
         "fxRateAtIssue": { "type": "number" },
+        "currency": { "type": "string", "enum": ["USD", "KES", "EUR", "GBP"] },
+        "fxRatePerUsd": { "type": "number" },
+        "clientProfileId": { "type": "string", "maxLength": 128 },
+        "paymentTermsDays": { "type": "number" },
         "notes": { "type": "string", "maxLength": 600 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" },
@@ -261,6 +267,40 @@
         "taxPercent",
         "totalUsd",
         "fxRateAtIssue",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ClientProfile": {
+      "title": "ClientProfile",
+      "description": "Reusable client billing profile with default currency, fee %, tax %, and payment terms.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "email": { "type": "string", "maxLength": 160 },
+        "platform": { "type": "string", "maxLength": 80 },
+        "currency": { "type": "string", "enum": ["USD", "KES", "EUR", "GBP"] },
+        "defaultFeePercent": { "type": "number" },
+        "defaultTaxPercent": { "type": "number" },
+        "defaultPaymentTermsDays": { "type": "number" },
+        "paymentDetails": { "type": "string", "maxLength": 600 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "deletedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "email",
+        "platform",
+        "currency",
+        "defaultFeePercent",
+        "defaultTaxPercent",
+        "defaultPaymentTermsDays",
+        "paymentDetails",
         "notes",
         "createdAt",
         "updatedAt"
@@ -299,6 +339,10 @@
     "/users/{userId}/invoices/{invoiceId}": {
       "schema": { "$ref": "#/entities/SavedInvoice" },
       "description": "Private per-user saved client invoices and payment status."
+    },
+    "/users/{userId}/clientProfiles/{profileId}": {
+      "schema": { "$ref": "#/entities/ClientProfile" },
+      "description": "Private per-user reusable client profiles with currency and billing defaults."
     }
   }
 }

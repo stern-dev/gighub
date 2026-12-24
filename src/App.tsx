@@ -13,6 +13,7 @@ import type {
   ActiveTimerState,
   AppSettings,
   ChecklistItem,
+  ClientProfile,
   ExpenseItem,
   GigHubState,
   InvoiceStatus,
@@ -52,6 +53,7 @@ import {
   pullCloudWorkspace,
   pushFullWorkspace,
   removeChecklistDoc,
+  removeClientProfileDoc,
   removeExpenseDoc,
   removeInvoiceDoc,
   removePlatformDoc,
@@ -63,6 +65,7 @@ import {
   subscribeToCloudWorkspace,
   syncSettingsDoc,
   upsertChecklistDoc,
+  upsertClientProfileDoc,
   upsertExpenseDoc,
   upsertInvoiceDoc,
   upsertPlatformDoc,
@@ -332,6 +335,15 @@ export default function App() {
           ),
         }));
       },
+      onClientProfiles: (remote) => {
+        touch();
+        setState((prev) => ({
+          ...prev,
+          clientProfiles: mergeById(prev.clientProfiles, remote, (a, b) =>
+            a.name.localeCompare(b.name)
+          ),
+        }));
+      },
       onError: () => {
         setLiveConnected(false);
         setCloudStatus('error');
@@ -514,7 +526,8 @@ export default function App() {
     (patch: Partial<AppSettings>) => {
       const patchKeys = Object.keys(patch);
       const isLocalOnly =
-        patchKeys.length > 0 && patchKeys.every((k) => k === 'browserNotifications');
+        patchKeys.length > 0 &&
+        patchKeys.every((k) => k === 'browserNotifications' || k === 'fxRates');
       setState((prev) => {
         const nextSettings = { ...prev.settings, ...patch };
         if (!isLocalOnly) {
@@ -529,11 +542,14 @@ export default function App() {
   const handleSyncFx = useCallback(async () => {
     setSyncingFx(true);
     try {
-      const { rate, syncedAt } = await fetchLiveUsdToKes();
-      updateSettings({ usdToKes: rate, fxLastSyncedAt: syncedAt });
-      pushToast(`Live rate updated: 1 USD = ${rate.toFixed(2)} KES`, 'success');
+      const { rate, rates, syncedAt } = await fetchLiveUsdToKes();
+      updateSettings({ usdToKes: rate, fxRates: rates, fxLastSyncedAt: syncedAt });
+      pushToast(
+        `FX updated: 1 USD = ${rate.toFixed(2)} KES · ${rates.EUR.toFixed(3)} EUR · ${rates.GBP.toFixed(3)} GBP`,
+        'success'
+      );
     } catch {
-      pushToast('Could not fetch live FX rate — edit manually', 'warning');
+      pushToast('Could not fetch live FX rates — edit manually', 'warning');
     } finally {
       setSyncingFx(false);
     }
@@ -1252,6 +1268,56 @@ export default function App() {
     [pushToast, runCloudTask]
   );
 
+  const handleSaveClientProfile = useCallback(
+    (profile: ClientProfile, isNew: boolean) => {
+      setState((prev) => ({
+        ...prev,
+        clientProfiles: isNew
+          ? [profile, ...prev.clientProfiles]
+          : prev.clientProfiles.map((cp) => (cp.id === profile.id ? profile : cp)),
+      }));
+      void runCloudTask((uid) => upsertClientProfileDoc(uid, profile, isNew));
+      pushToast(
+        isNew ? `Saved client profile "${profile.name}"` : `Updated "${profile.name}"`,
+        'success'
+      );
+    },
+    [pushToast, runCloudTask]
+  );
+
+  const handleDeleteClientProfile = useCallback(
+    (id: string) => {
+      const removed = stateRef.current.clientProfiles.find(
+        (cp) => cp.id === id && !cp.deletedAt
+      );
+      if (!removed) return;
+      const deletedAt = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        clientProfiles: prev.clientProfiles.map((cp) =>
+          cp.id === id ? { ...cp, deletedAt, updatedAt: deletedAt } : cp
+        ),
+      }));
+      void runCloudTask((uid) => removeClientProfileDoc(uid, removed, deletedAt));
+      pushToast(`Deleted profile "${removed.name}"`, 'info', {
+        label: 'Undo',
+        onClick: () => {
+          const restored: ClientProfile = {
+            ...removed,
+            deletedAt: undefined,
+            updatedAt: new Date().toISOString(),
+          };
+          setState((curr) => ({
+            ...curr,
+            clientProfiles: curr.clientProfiles.map((cp) => (cp.id === id ? restored : cp)),
+          }));
+          void runCloudTask((uid) => upsertClientProfileDoc(uid, restored, false));
+        },
+      });
+    },
+    [pushToast, runCloudTask]
+  );
+
   const handleSignIn = useCallback(async () => {
     try {
       await signInWithGoogle();
@@ -1404,6 +1470,10 @@ export default function App() {
     () => state.invoices.filter((inv) => !inv.deletedAt),
     [state.invoices]
   );
+  const activeClientProfiles = useMemo(
+    () => state.clientProfiles.filter((cp) => !cp.deletedAt),
+    [state.clientProfiles]
+  );
   const activeRecordCount =
     activeSessions.length +
     activeSnippets.length +
@@ -1411,7 +1481,8 @@ export default function App() {
     activeSkills.length +
     activeExpenses.length +
     activeChecklist.length +
-    activeInvoices.length;
+    activeInvoices.length +
+    activeClientProfiles.length;
 
   const metrics = useMemo(
     () => computeTodayWeekMonth(activeSessions),
@@ -1799,11 +1870,16 @@ export default function App() {
         sessions={activeSessions}
         platforms={activePlatformItems}
         invoices={activeInvoices}
+        clientProfiles={activeClientProfiles}
         settings={state.settings}
+        syncingFx={syncingFx}
+        onSyncFx={handleSyncFx}
         onUpdateSettings={updateSettings}
         onSaveInvoice={handleSaveInvoice}
         onUpdateInvoiceStatus={handleUpdateInvoiceStatus}
         onDeleteInvoice={handleDeleteInvoice}
+        onSaveClientProfile={handleSaveClientProfile}
+        onDeleteClientProfile={handleDeleteClientProfile}
         onToast={pushToast}
       />
 
